@@ -1238,6 +1238,13 @@
             background: #141414 !important;
             color: var(--md-on-surface-variant) !important;
         }
+        /* Карусели вне viewport — браузер пропускает layout/paint пока не видны.
+           contain-intrinsic-size фиксирует высоту чтобы скролл не прыгал. */
+        section.fanfic-promo-carousel,
+        section.js-fanfic-promo-carousel {
+            content-visibility: auto !important;
+            contain-intrinsic-size: auto 333px !important;
+        }
         /* content-box — общий контейнер ficbook, переменная не всегда применяется */
         .content-box {
             background: var(--md-surface-container) !important;
@@ -1480,6 +1487,47 @@
         }
     }
 
+    // Универсальная оптимизация изображений и скроллируемых контейнеров.
+    // Ficbook не использует decoding="async" — синхронное декодирование блокирует
+    // main thread при скролле. loading="lazy" не ставим из JS — браузер к DOMContentLoaded
+    // уже запустил preload scanner, атрибут опоздает. Только decoding="async".
+    function optimizeImages(root) {
+        const imgs = (root.matches && root.matches('img'))
+            ? [root]
+            : [...(root.querySelectorAll ? root.querySelectorAll('img') : [])];
+        imgs.forEach(img => {
+            if (img.dataset.m3Optimized) return;
+            img.dataset.m3Optimized = '1';
+            if (!img.getAttribute('decoding')) img.setAttribute('decoding', 'async');
+        });
+    }
+
+    // will-change: transform на горизонтально-скроллируемые контейнеры —
+    // создаёт GPU-слой, свайп обрабатывается на compositor thread без main thread.
+    // Сужаем выборку до реальных кандидатов чтобы не делать getComputedStyle на всём DOM.
+    const SCROLL_CONTAINER_SELECTORS = [
+        '.fanfic-promo-carousel-card-container',
+        '.fanfic-promo-carousel',
+        '[class*="carousel"]',
+        '[class*="slider"]',
+        '[class*="scroll"]',
+    ].join(',');
+
+    function optimizeScrollContainers(root) {
+        const els = root.querySelectorAll ? root.querySelectorAll(SCROLL_CONTAINER_SELECTORS) : [];
+        [...els].forEach(el => {
+            if (el.dataset.m3ScrollOpt) return;
+            el.dataset.m3ScrollOpt = '1';
+            const s = window.getComputedStyle(el);
+            if (s.willChange === 'auto') el.style.willChange = 'transform';
+        });
+    }
+
+    function optimizeAllImages() {
+        optimizeImages(document.body);
+        optimizeScrollContainers(document.body);
+    }
+
     function applySpoilerTags(root) {
         // Ficbook скрывает спойлер-теги через Bootstrap .hidden.
         // Мы убираем hidden, показываем тег с блюром, клик снимает блюр.
@@ -1516,6 +1564,8 @@
                 applyDirectionToCard(node);
                 try { node.querySelectorAll('article.fanfic-inline').forEach(applyDirectionToCard); } catch (_) {}
                 applySpoilerTags(node);
+                optimizeImages(node);
+                optimizeScrollContainers(node);
                 if (matchesAd(node)) {
                     node.remove();
                 } else {
@@ -2165,6 +2215,7 @@
         applyAllBlocks();
         tagCardsWithDirection();
         applyAllSpoilerTags();
+        optimizeAllImages();
         adObserver.observe(document.body, { childList: true, subtree: true });
 
         // Баннер "скачай приложение" — ищем по содержимому, не по Vue scoped hash

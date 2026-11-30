@@ -118,6 +118,10 @@ const STORAGE_KEYS = {
     resumeBannerDismissed: (ficId) => `fic_resume_dismissed_${ficId}`
 };
 
+// Минимальная позиция скролла которая считается ненулевой (< 0.05% = «сверху»).
+// Используется во всех местах где нужно отличить «не сохранено / начало» от реальной позиции.
+const MIN_SCROLL_PCT = 0.0005;
+
 // Record the page we came from before entering /readfic/.
 // Refreshed on every full-page load whose referrer is not /readfic/ itself,
 // so navigating card→chapter does not overwrite the original entry point.
@@ -1378,7 +1382,7 @@ function findResumeChapter(ficId, chapters) {
             savedPct = parseFloat(localStorage.getItem(STORAGE_KEYS.chapterPos(ficId, singlePartId))) || 0;
         } catch (_) {}
 
-        if (savedPct > 0.0005) {
+        if (savedPct > MIN_SCROLL_PCT) {
             return {
                 chapter: chapters?.[0] || {
                     index: 1,
@@ -1402,7 +1406,7 @@ function findResumeChapter(ficId, chapters) {
             const ch = chapters.find((c) => (c.partId || 'root') === lastPartId);
             if (ch) {
                 const savedPct = parseFloat(localStorage.getItem(STORAGE_KEYS.chapterPos(ficId, lastPartId))) || 0;
-                if (savedPct > 0.0005) {
+                if (savedPct > MIN_SCROLL_PCT) {
                     return { chapter: ch, pct: savedPct };
                 }
             }
@@ -1419,7 +1423,7 @@ function findResumeChapter(ficId, chapters) {
             savedPct = parseFloat(localStorage.getItem(STORAGE_KEYS.chapterPos(ficId, targetPartId))) || 0;
         } catch (_) {}
 
-        if (savedPct > 0.0005) {
+        if (savedPct > MIN_SCROLL_PCT) {
             return { chapter: ch, pct: savedPct };
         }
     }
@@ -1732,7 +1736,7 @@ async function restoreScrollPosition(storageKey) {
     if (!rawVal) return;
 
     const savedPct = parseFloat(rawVal);
-    if (isNaN(savedPct) || !isFinite(savedPct) || savedPct <= 0.0005) return;
+    if (isNaN(savedPct) || !isFinite(savedPct) || savedPct <= MIN_SCROLL_PCT) return;
 
     isRestoringPosition = true;
 
@@ -3779,9 +3783,9 @@ function initPagedZones() {
         const action = getTapZoneAction(e.clientX, e.clientY, width, height);
 
         if (action === 'prev') {
-            turnPage(-1);
+            turnPage(-1, true);
         } else if (action === 'next') {
-            turnPage(1);
+            turnPage(1, true);
         } else {
             // settings-sheet.js загружается раньше paged-zones.js — гард не нужен
             openSettingsSheet();
@@ -4028,6 +4032,7 @@ function initPullNavigate() {
 
 let isNavigating = false;
 let isSpaNavigating = false;
+const CHAPTER_FETCH_TIMEOUT_MS = 30000;
 // Pending popstate queue: when Back/Forward fires while a SPA fetch is in
 // flight, we can't drop the navigation (the URL has already changed). Each
 // popstate is queued here and replayed in order once the current fetch ends.
@@ -4083,7 +4088,7 @@ async function navigateToChapter(targetHref, { pushHistory = true, restorePositi
     readerWrapper.style.opacity = '0.3';
 
     const fetchAbort = new AbortController();
-    const fetchTimeout = setTimeout(() => fetchAbort.abort(), 30000);
+    const fetchTimeout = setTimeout(() => fetchAbort.abort(), CHAPTER_FETCH_TIMEOUT_MS);
     try {
         const response = await fetch(targetHref, { signal: fetchAbort.signal });
         clearTimeout(fetchTimeout);
@@ -4168,7 +4173,7 @@ async function navigateToChapter(targetHref, { pushHistory = true, restorePositi
         applyReadingMode(settings.get('readingMode'));
 
         // 10. Позиция: восстановление или старт сверху
-        if (restorePct !== null && restorePct > 0.0005) {
+        if (restorePct !== null && restorePct > MIN_SCROLL_PCT) {
             restoreScrollToPct(restorePct);
         } else if (restorePosition && posKey) {
             restoreScrollPosition(posKey);
@@ -4187,7 +4192,7 @@ async function navigateToChapter(targetHref, { pushHistory = true, restorePositi
         document.body.classList.remove('is-paged-mode');
         pendingPopstate = []; // страница перезагружается — очередь не нужна
         try {
-            if (restorePct !== null && restorePct > 0.0005) {
+            if (restorePct !== null && restorePct > MIN_SCROLL_PCT) {
                 sessionStorage.setItem(STORAGE_KEYS.pendingPos, String(restorePct));
                 sessionStorage.removeItem(STORAGE_KEYS.freshChapter);
             } else {
@@ -5641,13 +5646,13 @@ function setupKeyboardShortcuts() {
 
         if (e.key === 'ArrowLeft') {
             if (isPaged) {
-                turnPage(-1);
+                turnPage(-1, true);
             } else if (navLinks.prev) {
                 navigateToChapter(navLinks.prev);
             }
         } else if (e.key === 'ArrowRight') {
             if (isPaged) {
-                turnPage(1);
+                turnPage(1, true);
             } else if (navLinks.next) {
                 navigateToChapter(navLinks.next);
             }
@@ -5754,7 +5759,7 @@ function initReaderMode() {
             localStorage.removeItem(storageKey);
         } catch (_) {}
         window.scrollTo(0, 0);
-    } else if (pendingPct > 0.0005) {
+    } else if (pendingPct > MIN_SCROLL_PCT) {
         restoreScrollToPct(pendingPct);
     } else {
         restoreScrollPosition(storageKey);

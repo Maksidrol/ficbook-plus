@@ -40,6 +40,7 @@ class MainActivity : ComponentActivity() {
         private const val EXTENSION_PATH = "resource://android/assets/ficbook_extension/"
         private const val HOME_URL = "https://ficbook.net"
         private const val AUTH_FLOW_TIMEOUT_MS = 5 * 60 * 1000L
+        private const val BG_COLOR = "#141414"
     }
 
     private fun <T> GeckoResult<T>.completeOnce(value: T) {
@@ -74,10 +75,10 @@ class MainActivity : ComponentActivity() {
 
         val gv = GeckoView(this)
         geckoView = gv
-        gv.coverUntilFirstPaint(Color.parseColor("#141414"))
+        gv.coverUntilFirstPaint(Color.parseColor(BG_COLOR))
 
         val root = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#141414"))
+            setBackgroundColor(Color.parseColor(BG_COLOR))
             addView(gv, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
         setContentView(root)
@@ -180,7 +181,7 @@ class MainActivity : ComponentActivity() {
             override fun onCrash(session: GeckoSession) {
                 handler.post {
                     if (!destroyed) {
-                        session.open(App.runtime)
+                        if (!session.isOpen) session.open(App.runtime)
                         session.loadUri(currentUrl)
                     }
                 }
@@ -188,7 +189,7 @@ class MainActivity : ComponentActivity() {
             override fun onKill(session: GeckoSession) {
                 handler.post {
                     if (!destroyed) {
-                        session.open(App.runtime)
+                        if (!session.isOpen) session.open(App.runtime)
                         session.loadUri(currentUrl)
                     }
                 }
@@ -275,7 +276,9 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        val startUrl = savedInstanceState?.getString("url") ?: HOME_URL
+        val startUrl = intent?.data?.toString()?.takeIf { isFicbookUrl(it) }
+            ?: savedInstanceState?.getString("url")
+            ?: HOME_URL
 
         App.runtime.webExtensionController.setAddonManagerDelegate(
             object : WebExtensionController.AddonManagerDelegate {}

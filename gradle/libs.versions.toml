@@ -1,6 +1,6 @@
 [versions]
 agp = "9.4.0"
-geckoview = "157.0.20261005135250"
+geckoview = "161.0.20261118180411"
 coreKtx = "1.19.1"
 activityKtx = "1.13.0"
 splashscreen = "1.0.1"

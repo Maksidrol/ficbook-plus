@@ -30,6 +30,7 @@ class App : Application() {
                 .loginAutofillEnabled(false)
                 .translationsOfferPopup(false)
                 .lowMemoryDetection(true)
+                .appZygoteProcessEnabled(true)
                 .build()
         )
     }

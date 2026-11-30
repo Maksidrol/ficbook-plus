@@ -27,6 +27,18 @@ object UpdateChecker {
     private const val GITHUB_API = "https://api.github.com/repos/Maksidrol/ficbook-plus/releases/latest"
     private const val PREF_NAME = "update_prefs"
     private const val PREF_SKIPPED = "skipped_version"
+    private const val PREF_LATER_TIMESTAMP = "later_timestamp"
+    private const val LATER_THROTTLE_MS = 24 * 60 * 60 * 1000L
+    private const val MAX_RELEASE_NOTES_CHARS = 300
+
+    // M3 цвета диалога (соответствуют токенам в CSS читалки)
+    private const val COLOR_PRIMARY       = "#D0BCFF"
+    private const val COLOR_ON_PRIMARY    = "#121212"
+    private const val COLOR_SURFACE_CARD  = "#242424"
+    private const val COLOR_ON_SURFACE_VAR = "#9E9E9E"
+    private const val COLOR_TRACK_BG      = "#3D3D3D"
+    private const val COLOR_ERROR         = "#FFB4AB"
+    private const val COLOR_SCRIM         = "#B3000000"
     private val checkExecutor = Executors.newSingleThreadExecutor()
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -64,6 +76,9 @@ object UpdateChecker {
 
                 val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
                 if (prefs.getString(PREF_SKIPPED, null) == tagName) return@execute
+
+                val laterTs = prefs.getLong(PREF_LATER_TIMESTAMP, 0L)
+                if (laterTs > 0 && System.currentTimeMillis() - laterTs < LATER_THROTTLE_MS) return@execute
 
                 val apkUrlFinal = apkUrl
                 mainHandler.post {
@@ -106,7 +121,7 @@ object UpdateChecker {
         }
 
         val scrim = FrameLayout(context).apply {
-            setBackgroundColor(Color.parseColor("#B3000000"))
+            setBackgroundColor(Color.parseColor(COLOR_SCRIM))
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         }
 
@@ -114,7 +129,7 @@ object UpdateChecker {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(24), dp(24), dp(20))
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#242424"))
+                setColor(Color.parseColor(COLOR_SURFACE_CARD))
                 cornerRadius = dp(28).toFloat()
             }
         }
@@ -138,15 +153,15 @@ object UpdateChecker {
 
         card.addView(TextView(context).apply {
             text = "Версия $version"
-            setTextColor(Color.parseColor("#D0BCFF"))
+            setTextColor(Color.parseColor(COLOR_PRIMARY))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         })
 
         if (notes.isNotBlank()) {
             card.addView(View(context).apply { layoutParams = LinearLayout.LayoutParams(1, dp(10)) })
             card.addView(TextView(context).apply {
-                text = notes.take(300)
-                setTextColor(Color.parseColor("#9E9E9E"))
+                text = notes.take(MAX_RELEASE_NOTES_CHARS)
+                setTextColor(Color.parseColor(COLOR_ON_SURFACE_VAR))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 setLineSpacing(0f, 1.4f)
             })
@@ -162,7 +177,7 @@ object UpdateChecker {
 
         val progressLabel = TextView(context).apply {
             text = "Загрузка..."
-            setTextColor(Color.parseColor("#9E9E9E"))
+            setTextColor(Color.parseColor(COLOR_ON_SURFACE_VAR))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             gravity = Gravity.CENTER
         }
@@ -171,14 +186,14 @@ object UpdateChecker {
         val trackHeight = dp(6)
         val trackBg = FrameLayout(context).apply {
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#3D3D3D"))
+                setColor(Color.parseColor(COLOR_TRACK_BG))
                 cornerRadius = trackHeight / 2f
             }
             clipToOutline = true
         }
         val progressFill = View(context).apply {
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#D0BCFF"))
+                setColor(Color.parseColor(COLOR_PRIMARY))
                 cornerRadius = trackHeight / 2f
             }
             layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -202,14 +217,14 @@ object UpdateChecker {
         // ── Кнопки ──
         val btnUpdate = TextView(context).apply {
             text = "Обновить"
-            setTextColor(Color.parseColor("#121212"))
+            setTextColor(Color.parseColor(COLOR_ON_PRIMARY))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(12), dp(16), dp(12))
             background = GradientDrawable().apply {
                 cornerRadius = dp(24).toFloat()
-                setColor(Color.parseColor("#D0BCFF"))
+                setColor(Color.parseColor(COLOR_PRIMARY))
             }
             isClickable = true
             isFocusable = true
@@ -222,7 +237,7 @@ object UpdateChecker {
 
         fun makeSecondaryBtn(label: String) = TextView(context).apply {
             text = label
-            setTextColor(Color.parseColor("#9E9E9E"))
+            setTextColor(Color.parseColor(COLOR_ON_SURFACE_VAR))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
@@ -245,7 +260,7 @@ object UpdateChecker {
         val cancelled = AtomicBoolean(false)
         val btnClose = makeSecondaryBtn("Закрыть").apply {
             visibility = View.GONE
-            setTextColor(Color.parseColor("#D0BCFF"))
+            setTextColor(Color.parseColor(COLOR_PRIMARY))
             setOnClickListener {
                 cancelled.set(true)
                 dialog.dismiss()
@@ -253,7 +268,10 @@ object UpdateChecker {
         }
         progressBlock.addView(btnClose, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        btnLater.setOnClickListener { dialog.dismiss() }
+        btnLater.setOnClickListener {
+            prefs.edit().putLong(PREF_LATER_TIMESTAMP, System.currentTimeMillis()).apply()
+            dialog.dismiss()
+        }
         btnUpdate.setOnClickListener {
             btnUpdate.visibility = View.GONE
             secondaryRow.visibility = View.GONE
@@ -264,7 +282,7 @@ object UpdateChecker {
                 setAnimator = { progressAnimator = it },
                 onError = {
                 progressLabel.text = "Ошибка загрузки. Попробуйте позже."
-                progressLabel.setTextColor(Color.parseColor("#FFB4AB"))
+                progressLabel.setTextColor(Color.parseColor(COLOR_ERROR))
             })
         }
 
