@@ -26,6 +26,19 @@ Android-приложение на Kotlin + GeckoView (Firefox). Стили и л
 
 ## Сборка
 
+Без keystore.properties debug использует стандартную debug-подпись и отдельный applicationId com.ficbook.app.debug. Для подписанного release нужны storeFile, storePassword, keyAlias, keyPassword в локальном keystore.properties. Без полного набора release остаётся неподписанным. Секреты и ключи не коммитятся.
+
 ```bash
 ./gradlew assembleRelease
 ```
+
+
+## Проверки без сборки Android
+
+Нужен Node.js 22+. Установить зависимости: npm ci; браузеры: npx playwright install firefox chromium; запустить проверки: npm test.
+
+В Windows Chromium-тесты используют Google Chrome из стандартной папки Program Files; на остальных платформах — Chromium Playwright. Для зависимостей вне репозитория FICBOOK_TEST_DEPS указывает путь к node_modules.
+
+npm test не запускает Gradle, не создаёт APK, не выполняет установку или деплой. Kotlin проверяется только по синтаксису и условиям в исходниках. Android-потоки требуют отдельного теста на устройстве.
+
+Verified App Links требуют assetlinks.json на ficbook.net. Пока открытие ссылок можно разрешить вручную в системных настройках приложения. Загрузка произведений отключена; комментарии открываются на сайте; picker поддерживает файлы, но не папки.

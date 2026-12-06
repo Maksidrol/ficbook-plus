@@ -2,18 +2,10 @@
     'use strict';
 
     const path = window.location.pathname;
-    // Исключаем все URL которые обслуживает reader.js (читалка):
-    // — /readfic/число          — старый числовой ficId (однотомник, сразу читалка)
-    // — /readfic/число/что-угодно
-    // — /readfic/UUID           — UUID-однотомник
-    // — /readfic/UUID/глава
-    // — /readfic/slug/глава     — slug + число или UUID глава
-    // НЕ исключаем: /readfic/slug (UUID-slug без главы) — это страница описания
-    if (/^\/readfic\/(?:\d+(?:\/(?:[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}|\d+)(?:\/.*)?)?|[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}(?:\/(?:[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}|\d+)(?:\/.*)?)?|[^/?#]+\/(?:[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}|\d+)(?:\/.*)?)$/.test(path)) return;
+    // Reader owns every recognized work/chapter route, including slug roots.
+    if (globalThis.FicbookCore?.readRoute()) return;
 
-    // Форсируем тёмную тему ficbook — до того как сайт читает localStorage.
-    // Ficbook проверяет +localStorage.darkTheme === 1 при каждой загрузке.
-    try { localStorage.setItem('darkTheme', '1'); } catch (_) {}
+    // Shared Core forces the site theme before routing and before the site initializes.
 
     // ─── localStorage helpers ────────────────────────────────────────────────────
     const SETTINGS_KEYS = {
@@ -162,7 +154,7 @@
         html { background-color: #141414 !important; color: var(--md-on-surface-variant) !important; }
         body { background-color: #141414 !important; color: #E0E0E0 !important; }
         .main-holder, main { background-color: #141414 !important; color: var(--md-on-surface-variant) !important; }
-        body { padding-bottom: calc(52px + env(safe-area-inset-bottom, 0px)) !important; }
+        body { padding-bottom: calc(48px + env(safe-area-inset-bottom, 0px)) !important; }
 
         /* ── Оригинальная шапка — полностью скрыта ── */
         .header-holder,
@@ -180,24 +172,59 @@
         }
         .book-inner a { color: var(--md-secondary) !important; }
 
-        /* ── Новый M3 top bar — одна строка ── */
+        /* ── M3 top bar with expandable section navigation ── */
         #m3-top-bar {
             position: sticky; top: 0; left: 0; right: 0;
             z-index: 100;
             background: var(--md-surface-nav);
             border-bottom: 1px solid rgba(255,255,255,0.08);
-            display: flex; align-items: center;
-            height: 56px;
+            display: grid; align-items: center;
+            grid-template-columns: minmax(0, 1fr) auto;
+            grid-template-rows: 1fr;
+            height: 48px;
             padding: 0 8px;
-            gap: 6px;
+            gap: 0 6px;
             box-sizing: border-box;
         }
 
-        /* Чипы — занимают оставшееся место слева, равномерно растягиваются */
+        #m3-sections-toggle {
+            grid-column: 1; grid-row: 1;
+            justify-self: start; max-width: 100%; appearance: none;
+            display: flex; align-items: center; gap: 8px;
+            min-width: 0; min-height: 44px; padding: 0 8px;
+            border: 0; border-radius: 12px;
+            color: var(--md-on-surface);
+            font: 600 calc(var(--m3-font-scale, 1) * 16px) system-ui, sans-serif;
+            text-align: left; cursor: pointer; touch-action: manipulation;
+            -webkit-tap-highlight-color: transparent;
+        }
+        #m3-sections-toggle,
+        #m3-sections-toggle:hover,
+        #m3-sections-toggle:focus,
+        #m3-sections-toggle:active { background: transparent !important; box-shadow: none !important; }
+        #m3-sections-toggle:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
+        .m3-sections-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .m3-sections-chevron { display: flex; flex-shrink: 0; }
+        .m3-sections-chevron svg { width: 22px; height: 22px; fill: currentColor; transition: transform 0.2s; }
+        #m3-sections-toggle[aria-expanded="true"] .m3-sections-chevron svg { transform: rotate(180deg); }
+        @media (prefers-reduced-motion: reduce) { .m3-sections-chevron svg { transition: none; } }
+
         #m3-chips-row {
-            flex: 1; min-width: 0;
-            display: flex; align-items: center;
-            gap: 4px;
+            position: absolute; top: 100%; left: 0; right: 0; z-index: 1; min-width: 0;
+            display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px; padding: 12px 8px; box-sizing: border-box;
+            background: var(--md-surface-nav);
+            border-bottom: 1px solid rgba(255,255,255,0.08);
+            border-radius: 0 0 16px 16px;
+            box-shadow: 0 12px 24px rgba(0,0,0,0.28);
+            max-height: 50vh; overflow-y: auto; overscroll-behavior: contain;
+        }
+        #m3-chips-row[hidden] { display: none !important; }
+        #m3-chips-row .m3-chip {
+            display: flex; align-items: center; justify-content: center;
+            min-height: 44px; height: auto; padding: 10px 12px;
+            font-size: calc(var(--m3-font-scale, 1) * 14px); line-height: 1.4;
+            white-space: normal; overflow-wrap: anywhere; overflow: visible; text-overflow: clip;
         }
 
         /* ── Кнопки перемещены в #m3-search-row — делаем их видимыми ── */
@@ -247,6 +274,7 @@
 
         /* ── Поиск + уведомления — правая часть, фиксированная */
         #m3-search-row {
+            grid-column: 2; grid-row: 1;
             flex-shrink: 0;
             display: flex; align-items: center; gap: 4px;
         }
@@ -560,8 +588,9 @@
         /* ── Bottom Nav ── */
         #m3-bottom-nav {
             position: fixed; bottom: 0; left: 0; right: 0;
-            height: calc(52px + env(safe-area-inset-bottom, 0px));
+            height: calc(48px + env(safe-area-inset-bottom, 0px));
             padding-bottom: env(safe-area-inset-bottom, 0px);
+            box-sizing: border-box;
             background-color: var(--md-surface-nav);
             display: flex; align-items: stretch;
             z-index: 200;
@@ -573,7 +602,7 @@
             text-decoration: none; color: var(--md-on-surface-variant);
             font-size: calc(var(--m3-font-scale, 1) * 10px); font-family: system-ui, -apple-system, sans-serif;
             font-weight: 500; letter-spacing: 0.2px;
-            padding: 6px 4px 4px; position: relative;
+            padding: 2px 4px; position: relative;
             transition: color 0.15s;
             -webkit-tap-highlight-color: transparent;
             touch-action: manipulation; box-sizing: border-box;
@@ -1315,6 +1344,58 @@
             min-width: 48px; text-align: center;
             font-size: calc(var(--m3-font-scale, 1) * 15px); font-weight: 500; color: var(--md-on-surface);
         }
+
+            article[data-m3-compact] { position:relative; padding:12px !important; overflow:visible !important; }
+            [data-m3-card="layout"] { display:grid !important; grid-template-columns:72px minmax(0,1fr); grid-template-rows:max-content max-content auto; align-items:start; gap:4px 12px; }
+            [data-m3-card="flat"] { display:contents !important; }
+            [data-m3-card="title"] { grid-column:2; grid-row:1; margin:0 !important; padding-right:30px; overflow-wrap:anywhere; }
+            [data-m3-card="author"] { grid-column:2; grid-row:2; }
+            [data-m3-card="badges"] { grid-column:2; grid-row:3; display:flex; flex-wrap:wrap; align-items:flex-start; align-content:flex-start; gap:3px; }
+            [data-m3-card="fandom"] { grid-column:1 / -1; order:1; min-width:0; overflow-wrap:anywhere; }
+            article[data-m3-compact] [data-m3-card="fandom"] { margin:4px 0 0 !important; }
+            [data-m3-card="cover"] { grid-column:1; grid-row:1 / 4; width:72px !important; height:102px; align-self:start; border-radius:8px; overflow:hidden; }
+            [data-m3-card="cover"] img { width:100% !important; height:100% !important; object-fit:cover; }
+            [data-m3-card="cover"] picture { display:block; width:100% !important; height:100% !important; }
+            .m3-cover-placeholder,.m3-resume-cover { display:flex; align-items:center; justify-content:center; background:var(--md-surface-container-high); color:var(--md-primary); font-size:30px; }
+            .m3-cover-placeholder svg,.m3-resume-cover svg { width:32px; height:32px; fill:currentColor; flex:none; }
+            [data-m3-request-card] { display:flex !important; flex-direction:column; gap:4px; padding:12px !important; border-radius:12px; background:var(--md-surface-container); overflow-wrap:anywhere; }
+            [data-m3-card="pairings"],[data-m3-card="metadata"] { grid-column:1 / -1; order:2; min-width:0; overflow-wrap:anywhere; }
+            [data-m3-request="fandom"] { order:1; margin-top:4px; }
+            [data-m3-request="pairings"] { order:2; }
+            [data-m3-card="pairings"] dd,[data-m3-request="pairings"] { font-size:calc(var(--m3-font-scale, 1) * 13px) !important; line-height:1.45; }
+            [data-m3-card="pairings"] dd,[data-m3-card="metadata"] dd,[data-m3-card="fandom"] dd { min-width:0; max-width:100%; }
+            article[data-m3-compact] [data-m3-card="tags"],[data-m3-request-card] [data-m3-request="tags"] { display:flex !important; flex-wrap:wrap; gap:4px 6px; grid-column:1 / -1; order:3; margin:4px 0 !important; min-width:0; max-width:100%; height:auto !important; max-height:none !important; overflow:visible !important; }
+            [data-m3-card="tags"] a.tag,[data-m3-request="tags"] a.tag { display:inline-flex !important; align-items:center; max-width:100%; box-sizing:border-box; margin:0 !important; padding:4px 8px !important; line-height:1.4; white-space:normal !important; overflow-wrap:anywhere; }
+            article[data-m3-compact] [data-m3-card="tags"] a.tag.hidden,[data-m3-request-card] [data-m3-request="tags"] a.tag.hidden { display:inline-flex !important; }
+            [data-m3-card="pairings"] a,[data-m3-request="pairings"] a { white-space:normal !important; overflow-wrap:anywhere; }
+            [data-m3-request="separator"] { order:4; margin:4px 0; }
+            [data-m3-request="description"] { order:5; margin-top:4px; }
+            [data-m3-request-expanded="false"] [data-m3-request="description"] { display:-webkit-box !important; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+            [data-m3-request-expanded="false"] [data-m3-request="detail"] { display:none !important; }
+            [data-m3-request="detail"] { order:6; }
+            [data-m3-request="toggle"] { display:block; order:7; align-self:flex-end; min-height:40px; margin:4px 0 0 auto; padding:6px 12px; color:var(--md-primary); background:transparent; border:0; border-radius:8px; cursor:pointer; }
+            [data-m3-request="toggle"]:focus-visible { outline:2px solid var(--md-primary); }
+            [data-m3-card="menu"] { position:absolute !important; top:8px; right:8px; }
+            [data-m3-card="description"] { grid-column:1 / -1; order:4; margin:4px 0 0 !important; overflow-wrap:anywhere; }
+            [data-m3-expanded="false"] [data-m3-card="description"] { display:-webkit-box !important; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden; }
+            [data-m3-card="detail"] { grid-column:1 / -1; order:5; }
+            [data-m3-expanded="false"] [data-m3-card="detail"] { display:none !important; }
+            [data-m3-card="toggle"] { grid-column:1 / -1; order:6; justify-self:end; min-height:40px; padding:6px 12px; background:transparent; color:var(--md-primary); border:0; border-radius:8px; cursor:pointer; }
+            [data-m3-card="toggle"]:focus-visible { outline:2px solid var(--md-primary); }
+            #m3-home-resume { padding:12px; min-width:0; max-width:100%; box-sizing:border-box; }
+            .m3-home-heading { font-size:18px; margin:0 0 10px; color:var(--md-on-surface); }
+            .m3-resume-rail,section.home-promo [data-m3-rail="true"],section.home-promo:not(.swiper, .swiper-container, .fanfic-promo-carousel) > .fanfic-promo-grid:not(.swiper, .swiper-container, .swiper-wrapper):has(> a.fanfic-promo-item) { display:flex !important; flex-wrap:nowrap !important; gap:12px !important; overflow-x:auto !important; scroll-snap-type:x proximity; padding-bottom:8px; max-width:100%; }
+            .m3-resume-card { flex:0 0 min(310px,85vw); display:flex; gap:12px; padding:12px; border-radius:12px; background:var(--md-surface-container); color:var(--md-on-surface); text-decoration:none; scroll-snap-align:start; box-sizing:border-box; }
+            .m3-resume-cover { flex:0 0 56px; height:80px; border-radius:6px; overflow:hidden; }
+            .m3-resume-cover img { width:100%; height:100%; object-fit:cover; }
+            .m3-resume-text { display:flex; flex-direction:column; justify-content:center; gap:6px; min-width:0; overflow-wrap:anywhere; }
+            .m3-resume-text small { color:var(--md-primary); }
+            /* Only resize the native cards. Their cover, gradient, labels and text
+               keep the site's positioning and stacking instead of a second layout. */
+            section.home-promo [data-m3-rail="true"],section.home-promo:not(.swiper, .swiper-container, .fanfic-promo-carousel) > .fanfic-promo-grid:not(.swiper, .swiper-container, .swiper-wrapper):has(> a.fanfic-promo-item) { align-items:flex-start; }
+            section.home-promo [data-m3-rail="true"] > a,section.home-promo:not(.swiper, .swiper-container, .fanfic-promo-carousel) > .fanfic-promo-grid:not(.swiper, .swiper-container, .swiper-wrapper) > a.fanfic-promo-item { flex:0 0 132px !important; width:132px !important; min-width:0 !important; scroll-snap-align:start; }
+            section.home-promo [data-m3-rail="true"] > a > .ds-label,section.home-promo:not(.swiper, .swiper-container, .fanfic-promo-carousel) > .fanfic-promo-grid:not(.swiper, .swiper-container, .swiper-wrapper) > a.fanfic-promo-item > .ds-label { padding:3px !important; }
+
     `;
     (document.head || document.documentElement).appendChild(style);
 
@@ -1346,16 +1427,17 @@
 
     // Следим за появлением Vue-компонентов — когда они монтируют <style>,
     // переставляем наш style в самый конец head чтобы наш CSS побеждал в каскаде.
-    // Флаг reordering предотвращает холостой повторный вызов на наше же перемещение.
-    let reordering = false;
+    // Проверка позиции останавливает повторные перемещения после нашего же изменения.
+    function ensureHomeStyle() {
+        const parent = document.head || document.documentElement;
+        if (style.parentNode !== parent || style !== parent.lastElementChild) parent.appendChild(style);
+        // A replaced head must remain observed too; the root observer detects that replacement.
+        styleReorderObserver.observe(parent, { childList: true });
+    }
     const styleReorderObserver = new MutationObserver(() => {
-        if (reordering) return;
-        if (style.parentNode && style !== style.parentNode.lastElementChild) {
-            reordering = true;
-            style.parentNode.appendChild(style);
-            reordering = false;
-        }
+        ensureHomeStyle();
     });
+    styleReorderObserver.observe(document.documentElement, { childList: true });
     styleReorderObserver.observe(document.head || document.documentElement, { childList: true });
 
     // ─── Блоки главной ───────────────────────────────────────────────────────────
@@ -1518,8 +1600,7 @@
         [...els].forEach(el => {
             if (el.dataset.m3ScrollOpt) return;
             el.dataset.m3ScrollOpt = '1';
-            const s = window.getComputedStyle(el);
-            if (s.willChange === 'auto') el.style.willChange = 'transform';
+            // Scroll containers are composited by the engine; do not retain a GPU layer for every candidate.
         });
     }
 
@@ -1528,6 +1609,7 @@
         optimizeScrollContainers(document.body);
     }
 
+    const boundSpoilers = new WeakSet();
     function applySpoilerTags(root) {
         // Ficbook скрывает спойлер-теги через Bootstrap .hidden.
         // Мы убираем hidden, показываем тег с блюром, клик снимает блюр.
@@ -1535,10 +1617,16 @@
             ? [root]
             : [...(root.querySelectorAll ? root.querySelectorAll('a.tag.tag-spoiler') : [])];
         tags.forEach(tag => {
-            if (tag.dataset.m3Spoiler) return;
+            if (tag.classList.contains('hidden')) {
+                tag.classList.remove('hidden'); tag.classList.add('m3-spoiler-hidden');
+            }
+            if (boundSpoilers.has(tag)) return;
+            boundSpoilers.add(tag);
+            if (!tag.dataset.m3Spoiler) {
+                tag.classList.remove('hidden');
+                tag.classList.add('m3-spoiler-hidden');
+            }
             tag.dataset.m3Spoiler = '1';
-            tag.classList.remove('hidden');
-            tag.classList.add('m3-spoiler-hidden');
             tag.addEventListener('click', e => {
                 if (tag.classList.contains('m3-spoiler-hidden')) {
                     e.preventDefault();
@@ -1685,7 +1773,7 @@
         window._ficbookSheetPopstate = true;
         window.addEventListener('popstate', e => {
             const pscrim = document.getElementById('m3-profile-scrim');
-            if (pscrim && pscrim.classList.contains('open') && e.state?.ficbookProfileSheet === true) {
+            if (pscrim && pscrim.classList.contains('open') && e.state?.ficbookProfileSheet !== true) {
                 closeProfileSheet(true);
             }
         });
@@ -1893,8 +1981,12 @@
             arrowEl.className = 'm3-nav-row-arrow';
             arrowEl.innerHTML = SVG_ARROW;
             a.append(iconEl, textEl, arrowEl);
-            a.addEventListener('click', () => {
+            a.addEventListener('click', e => {
+                if (e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                const replaceEntry = profileSheetOpenedWithPush;
                 closeProfileSheet(true);
+                if (replaceEntry) location.replace(a.href); else location.assign(a.href);
             });
             return a;
         }
@@ -1906,7 +1998,8 @@
         // Коллапсируемые секции
         PROFILE_MENU.groups.forEach((group, idx) => {
             const sectionId = 'm3-profile-section-' + idx;
-            const stored = localStorage.getItem('m3ps_' + idx);
+            let stored = null;
+            try { stored = localStorage.getItem('m3ps_' + idx); } catch (_) {}
             const expanded = stored === 'open';
 
             // Заголовок секции — кнопка
@@ -1946,7 +2039,8 @@
 
         // Секция «Вид» — раскрывающаяся, с тоглами видимости блоков главной страницы
         const viewSectionId = 'm3-profile-view-section';
-        const viewStored = localStorage.getItem('m3ps_view');
+        let viewStored = null;
+        try { viewStored = localStorage.getItem('m3ps_view'); } catch (_) {}
         const viewExpanded = viewStored === 'open';
 
         const viewBtn = document.createElement('button');
@@ -1971,6 +2065,10 @@
 
             const sw = document.createElement('div');
             sw.className = 'm3-sw' + (isHidden(key) ? '' : ' on');
+            sw.setAttribute('role', 'switch');
+            sw.setAttribute('aria-checked', String(!isHidden(key)));
+            row.tabIndex = 0;
+            row.setAttribute('aria-label', block.label);
             sw.innerHTML = '<div class="m3-sw-track"></div><div class="m3-sw-thumb"></div>';
 
             row.append(textEl, sw);
@@ -1978,7 +2076,11 @@
                 const nowHidden = isHidden(key);
                 setHidden(key, !nowHidden);
                 sw.classList.toggle('on', nowHidden);
+                sw.setAttribute('aria-checked', String(nowHidden));
                 applyBlock(block);
+            });
+            row.addEventListener('keydown', e => {
+                if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); row.click(); }
             });
             viewBody.appendChild(row);
         });
@@ -2039,6 +2141,7 @@
         }
         scrim.classList.add('open');
         sheet.classList.add('open');
+        FicbookCore.focusModal(sheet);
         document.documentElement.style.overflow = 'hidden';
         document.body.style.overflow = 'hidden';
     }
@@ -2050,6 +2153,7 @@
         if (!scrim.classList.contains('open')) return;
         scrim.classList.remove('open');
         sheet.classList.remove('open');
+        FicbookCore.restoreModalFocus(sheet);
         document.documentElement.style.overflow = '';
         document.body.style.overflow = '';
         // Сброс раскрытых секций — схлопываем DOM и чистим localStorage
@@ -2072,6 +2176,13 @@
         }
     }
 
+    FicbookCore.registerBackHandler(() => {
+        const scrim = document.getElementById('m3-profile-scrim');
+        if (!scrim?.classList.contains('open')) return false;
+        closeProfileSheet(false);
+        return true;
+    });
+
     const TOP_CHIPS = [
         { label: 'Рекомендации', href: '/recommendation' },
         { label: 'Фанфики',      href: '/fanfiction' },
@@ -2086,22 +2197,82 @@
         return null;
     }
 
+    function closeTopSections(restoreFocus = false) {
+        const panel = document.getElementById('m3-chips-row');
+        const toggle = document.getElementById('m3-sections-toggle');
+        if (!panel || !toggle || panel.hidden) return false;
+        const focusInside = panel.contains(document.activeElement);
+        panel.hidden = true;
+        toggle.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && focusInside) toggle.focus({ preventScroll: true });
+        return true;
+    }
+
     function buildTopBar() {
         const bar = document.createElement('div');
         bar.id = 'm3-top-bar';
 
-        // Чипы — левая часть (flex:1)
-        const chipsRow = document.createElement('div');
-        chipsRow.id = 'm3-chips-row';
         const activeHref = getActiveChip();
+        const activeChip = TOP_CHIPS.find(chip => chip.href === activeHref);
+        const pageLabels = { '/': 'Главная', '/login': 'Вход', '/register': 'Регистрация', '/find': 'Поиск' };
+        const label = activeChip?.label || (path.startsWith('/home/collections') ? 'Сборники' : pageLabels[path]) || 'Разделы';
+        const toggle = document.createElement('button');
+        toggle.id = 'm3-sections-toggle';
+        toggle.type = 'button';
+        toggle.setAttribute('aria-label', 'Разделы сайта');
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.setAttribute('aria-controls', 'm3-chips-row');
+        const title = document.createElement('span');
+        title.id = 'm3-sections-title';
+        title.className = 'm3-sections-title';
+        title.textContent = label;
+        toggle.setAttribute('aria-describedby', title.id);
+        const chevron = document.createElement('span');
+        chevron.className = 'm3-sections-chevron';
+        chevron.setAttribute('aria-hidden', 'true');
+        chevron.innerHTML = SVG_CHEVRON;
+        toggle.append(title, chevron);
+        bar.appendChild(toggle);
+
+        const chipsRow = document.createElement('nav');
+        chipsRow.id = 'm3-chips-row';
+        chipsRow.setAttribute('aria-label', 'Разделы сайта');
+        chipsRow.hidden = true;
         TOP_CHIPS.forEach(chip => {
             const a = document.createElement('a');
             a.className = 'm3-chip' + (chip.href === activeHref ? ' is-active' : '');
             a.href = chip.href;
             a.textContent = chip.label;
+            if (chip.href === activeHref) a.setAttribute('aria-current', 'page');
             chipsRow.appendChild(a);
         });
         bar.appendChild(chipsRow);
+        const openSections = () => {
+            chipsRow.hidden = false;
+            chipsRow.scrollTop = 0;
+            toggle.setAttribute('aria-expanded', 'true');
+        };
+        toggle.addEventListener('click', () => { if (chipsRow.hidden) openSections(); else closeTopSections(); });
+        toggle.addEventListener('keydown', event => {
+            if (event.key === 'ArrowDown') {
+                event.preventDefault(); openSections(); chipsRow.querySelector('a')?.focus({ preventScroll: true });
+            }
+        });
+        chipsRow.addEventListener('click', event => { if (event.target.closest('a')) closeTopSections(); });
+        document.addEventListener('pointerdown', event => {
+            if (!toggle.contains(event.target) && !chipsRow.contains(event.target)) closeTopSections();
+        }, { capture: true });
+        document.addEventListener('click', event => {
+            if (!toggle.contains(event.target) && !chipsRow.contains(event.target)) closeTopSections();
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && !event.defaultPrevented && closeTopSections(true)) event.preventDefault();
+        });
+        window.addEventListener('pagehide', () => closeTopSections());
+        FicbookCore.registerBackHandler(() => {
+            if (document.getElementById('m3-profile-scrim')?.classList.contains('open')) return false;
+            return closeTopSections(true);
+        });
 
         // Правая часть — placeholder кнопки поиска сразу + уведомления когда Vue смонтирует
         const searchRow = document.createElement('div');
@@ -2145,7 +2316,7 @@
             const ficbookScript = [...document.querySelectorAll('script')].find(s =>
                 s.textContent.includes('window.ficbook') && s.textContent.includes('slug')
             );
-            const slugMatch = ficbookScript?.textContent.match(/slug:\s*['"]([^'"]+)['"]/);
+            const slugMatch = ficbookScript?.textContent.match(/(?:['"]slug['"]|slug)\s*:\s*['"]([^'"]+)['"]/);
             const slug = slugMatch?.[1];
             if (slug) href = `/authors/${slug}`;
         }
@@ -2200,6 +2371,337 @@
         });
 
         return nav;
+    }
+
+    // Retain native nodes and Vue instances; unknown structures keep the original layout.
+    const compactRecords = new WeakMap();
+    let compactId = 0;
+    function metadataLabel(node) {
+        return (node.querySelector(':scope > dt, :scope > strong')?.textContent || '').replace(/\s+/g, ' ').trim();
+    }
+    const PAIRING_LABEL = /п[еэ]йринг|персонаж/i;
+    function secondaryMetadata(node) {
+        // Only known secondary fields may be hidden. New/unfamiliar labels remain visible.
+        return /^(?:размер|дата|примечания|посвящение|заметки)(?:\s|:|$)/i.test(metadataLabel(node));
+    }
+    function tagsContainer(node) {
+        return node.matches('.tags') || /^(?:метки|теги)\s*:/i.test(metadataLabel(node)) ||
+            (!PAIRING_LABEL.test(metadataLabel(node)) && !!node.querySelector('a.tag[href]'));
+    }
+    function workLink(node) {
+        const href = node?.getAttribute('href');
+        const route = href && FicbookCore.ficbookUrl(href) && FicbookCore.readRoute(href);
+        return route && !route.partId ? route : null;
+    }
+    function compactCard(card) {
+        applySpoilerTags(card);
+        const old = compactRecords.get(card);
+        const heading = card.querySelector('h2, h3');
+        const title = heading?.querySelector('a[href]');
+        const route = workLink(title);
+        const layout = heading?.parentElement;
+        const info = layout && [...layout.children].find(n => n !== heading && n.querySelector(':scope > dl > dt'));
+        const rows = info ? [...info.children].filter(n => n.tagName === 'DL') : [];
+        const author = rows.find(n => /^(автор|авторы|автор оригинала)\s*:/i.test(n.querySelector('dt')?.textContent.trim() || ''));
+        const fandom = rows.find(n => /^(?:фэндом(?:ы)?|вселенная|вселенные)\s*:/i.test(metadataLabel(n)));
+        const description = info?.querySelector(':scope > .fanfic-description') ||
+            (info && [...info.children].find(n => n.querySelector('.fanfic-description-text')));
+        const badges = info?.querySelector(':scope > .fanfic-badges');
+        const side = info?.querySelector(':scope > .side-section');
+        const tagGroups = info ? [...info.children].filter(n => ![description, author, fandom, badges, side].includes(n) && tagsContainer(n)) : [];
+        const details = rows.filter(n => n !== author && n !== fandom && !tagGroups.includes(n) && secondaryMetadata(n));
+        const scanRows = rows.filter(n => n !== author && n !== fandom && !tagGroups.includes(n) && !details.includes(n));
+        // The site can use numeric and UUID aliases for the same work.
+        const cover = side && [...side.children].find(n => n.tagName === 'A' && workLink(n) && n.querySelector('img') &&
+            (workLink(n).ficId === route?.ficId || (n.querySelector('.fanfic-hat-cover-picture') && n.querySelector('img').alt.trim() === title?.textContent.trim())));
+        const menus = side ? [...side.children].filter(n => n !== cover) : [];
+        const knownSide = menus.length <= 1 && menus.every(n => n.matches('.fanfic-more-dropdown, .fanfic-more-actions') || n.querySelector('.slide-out-dropdown'));
+        const knownInfo = info && [...info.children].every(n => rows.includes(n) || [description, badges, side].includes(n) || tagGroups.includes(n));
+        if (!old) {
+            if (layout) [...layout.children].filter(n => n.dataset.m3Owned === 'card').forEach(n => n.remove());
+            card.removeAttribute('data-m3-compact'); card.removeAttribute('data-m3-expanded');
+            card.querySelectorAll('[data-m3-card]').forEach(n => n.removeAttribute('data-m3-card'));
+        }
+        const valid = route && title.textContent.trim() && author && description && knownSide && knownInfo &&
+            layout.parentElement === card && [...layout.children].every(n => n === heading || n === info || old?.owned.includes(n));
+        const nodes = valid ? [layout, heading, info, author, fandom, description, badges, side, cover, ...menus, ...rows, ...tagGroups].filter(Boolean) : [];
+        const scanRoles = new Map([...scanRows.map(n => [n, PAIRING_LABEL.test(metadataLabel(n)) ? 'pairings' : 'metadata']), ...tagGroups.map(n => [n, 'tags']), ...details.map(n => [n, 'detail'])]);
+        if (old && valid && old.url === route.url && old.nodes.length === nodes.length && old.nodes.every((n, i) => n === nodes[i] && n.dataset.m3Card === old.roles.get(n)) &&
+            [...scanRoles].every(([node, role]) => old.roles.get(node) === role) &&
+            card.dataset.m3Compact === 'true' && card.dataset.m3Expanded === String(old.expanded) && old.button.isConnected &&
+            old.owned.every(n => n.dataset.m3Owned === 'card') && old.button.dataset.m3Card === 'toggle' && old.button.getAttribute('aria-expanded') === String(old.expanded)) {
+            const placeholder = old.owned.find(n => n.classList.contains('m3-cover-placeholder'));
+            if (placeholder) placeholder.setAttribute('aria-label', title.textContent.trim());
+            FicbookCore.rememberWork({ ficId: route.ficId, title: title.textContent, coverUrl: cover?.querySelector('img')?.getAttribute('src') });
+            return;
+        }
+        const expanded = old?.ficId === route?.ficId && old.expanded;
+        if (old) {
+            old.abort.abort();
+            old.nodes.forEach(n => { n.removeAttribute('data-m3-card'); if (old.ids.get(n) === n.id) n.removeAttribute('id'); });
+            old.owned.forEach(n => n.remove());
+            card.removeAttribute('data-m3-compact'); card.removeAttribute('data-m3-expanded');
+            compactRecords.delete(card);
+        }
+        if (!valid) return;
+        const mark = (node, role) => { if (node) node.dataset.m3Card = role; };
+        mark(layout, 'layout'); mark(info, 'flat'); mark(side, 'flat');
+        mark(heading, 'title'); mark(author, 'author'); mark(fandom, 'fandom');
+        mark(badges, 'badges'); mark(description, 'description'); mark(cover, 'cover');
+        menus.forEach(n => mark(n, 'menu'));
+        scanRoles.forEach((role, node) => mark(node, role));
+        const ids = new Map();
+        [description, ...details].forEach(n => {
+            if (!n.id || document.getElementById(n.id) !== n) {
+                do { n.id = 'm3-card-detail-' + (++compactId); } while (document.getElementById(n.id) !== n);
+                ids.set(n, n.id);
+            }
+        });
+        details.forEach(n => mark(n, 'detail'));
+        const button = document.createElement('button');
+        button.type = 'button'; button.dataset.m3Owned = 'card'; button.dataset.m3Card = 'toggle';
+        button.setAttribute('aria-controls', [description, ...details].map(n => n.id).join(' '));
+        const setExpanded = value => {
+            card.dataset.m3Expanded = String(value); button.setAttribute('aria-expanded', String(value));
+            button.textContent = value ? 'Свернуть' : 'Подробнее';
+            const record = compactRecords.get(card);
+            if (record?.button === button) record.expanded = value;
+        };
+        button.addEventListener('click', event => { event.stopPropagation(); setExpanded(card.dataset.m3Expanded !== 'true'); });
+        const abort = new AbortController();
+        description.addEventListener('focusin', () => setExpanded(true), { signal:abort.signal });
+        layout.appendChild(button);
+        const owned = [button];
+        if (!cover) {
+            const placeholder = document.createElement('a');
+            placeholder.href = title.href; placeholder.dataset.m3Owned = 'card'; placeholder.dataset.m3Card = 'cover';
+            placeholder.className = 'm3-cover-placeholder'; placeholder.appendChild(FicbookCore.createBookIcon());
+            placeholder.setAttribute('aria-label', title.textContent.trim());
+            layout.appendChild(placeholder); owned.push(placeholder);
+        }
+        card.dataset.m3Compact = 'true'; setExpanded(expanded);
+        compactRecords.set(card, { ficId:route.ficId, url:route.url, nodes, roles:new Map(nodes.map(n => [n, n.dataset.m3Card])), ids, owned, button, abort, expanded:Boolean(expanded) });
+        FicbookCore.rememberWork({ ficId:route.ficId, title:title.textContent, coverUrl:cover?.querySelector('img')?.getAttribute('src') });
+    }
+    const requestRecords = new WeakMap();
+    const REQUEST_ROUTE = /^\/requests\/(?:\d+|[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})\/?$/i;
+    const PRESENTATION_CARDS = 'article, .request-card, [data-m3-request-card], section > div:has(> h3 a[href*="/requests/"])';
+    function clearRequestPresentation(card, old) {
+        if (old) {
+            old.abort.abort();
+            old.nodes.forEach(n => { n.removeAttribute('data-m3-request'); if (old.ids.get(n) === n.id) n.removeAttribute('id'); });
+            old.owned.forEach(n => n.remove()); requestRecords.delete(card);
+        } else {
+            [...card.children].filter(n => n.dataset.m3Owned === 'request').forEach(n => n.remove());
+            card.querySelectorAll('[data-m3-request]').forEach(n => n.removeAttribute('data-m3-request'));
+        }
+        card.removeAttribute('data-m3-request-card'); card.removeAttribute('data-m3-request-expanded');
+    }
+    function compactRequest(card) {
+        const old = requestRecords.get(card);
+        if (REQUEST_ROUTE.test(window.location.pathname)) { clearRequestPresentation(card, old); return; }
+        applySpoilerTags(card);
+        if (!old) clearRequestPresentation(card, null);
+        const heading = card.querySelector(':scope > h3');
+        const title = heading?.querySelector('a[href]');
+        const href = title && FicbookCore.ficbookUrl(title.getAttribute('href'));
+        const validUrl = href && REQUEST_ROUTE.test(new URL(href).pathname);
+        const identity = validUrl ? new URL(href).pathname.replace(/\/$/, '') : null;
+        const children = [...card.children].filter(n => !old?.owned.includes(n) && n.dataset.m3Owned !== 'request');
+        const label = node => node.querySelector(':scope > strong')?.textContent.trim() || '';
+        const author = children.find(n => /^Автор\s*:/i.test(label(n)));
+        const fandom = children.find(n => /^(?:фэндом(?:ы)?|вселенная|вселенные)\s*:/i.test(label(n)));
+        const separator = children.find(n => n.tagName === 'HR');
+        const description = children.find(n => n.matches('div.word-break') && !label(n)) || separator?.nextElementSibling;
+        const valid = validUrl && title.textContent.trim() && author && description?.matches('div, p') && !label(description) &&
+            !description.querySelector('button, input, select, textarea, form, iframe');
+        const tagGroups = valid ? children.filter(n => n !== description && n !== separator && !PAIRING_LABEL.test(label(n)) && tagsContainer(n)) : [];
+        const pairings = valid ? children.filter(n => n !== description && PAIRING_LABEL.test(label(n))) : [];
+        const details = valid ? children.filter(n => ![description, separator, ...tagGroups, ...pairings].includes(n) && secondaryMetadata(n)) : [];
+        const nodes = valid ? [description, separator, fandom, ...tagGroups, ...pairings, ...details].filter(Boolean) : [];
+        const roles = new Map([[description, 'description'], [separator, 'separator'], [fandom, 'fandom'], ...tagGroups.map(n => [n, 'tags']), ...pairings.map(n => [n, 'pairings']), ...details.map(n => [n, 'detail'])]);
+        if (old && valid && old.url === href && old.nodes.length === nodes.length && old.nodes.every((n, i) => n === nodes[i] && n.dataset.m3Request === old.roles.get(n)) &&
+            nodes.every(n => roles.get(n) === old.roles.get(n)) &&
+            card.dataset.m3RequestCard === 'true' && card.dataset.m3RequestExpanded === String(old.expanded) && old.button.parentNode === card &&
+            old.button.dataset.m3Request === 'toggle' && old.button.dataset.m3Owned === 'request' && old.button.getAttribute('aria-expanded') === String(old.expanded)) return;
+        const expanded = old?.identity === identity && old.expanded;
+        if (old) clearRequestPresentation(card, old);
+        if (!valid) return;
+        const ids = new Map();
+        [description, ...details].forEach(n => {
+            if (!n.id || document.getElementById(n.id) !== n) {
+                do { n.id = 'm3-card-detail-' + (++compactId); } while (document.getElementById(n.id) !== n);
+                ids.set(n, n.id);
+            }
+        });
+        nodes.forEach(n => n.dataset.m3Request = roles.get(n));
+        const button = document.createElement('button');
+        button.type = 'button'; button.dataset.m3Owned = 'request'; button.dataset.m3Request = 'toggle';
+        button.setAttribute('aria-controls', [description, ...details].map(n => n.id).join(' '));
+        const setExpanded = value => {
+            card.dataset.m3RequestExpanded = String(value); button.setAttribute('aria-expanded', String(value));
+            button.textContent = value ? 'Свернуть' : 'Подробнее';
+            const record = requestRecords.get(card); if (record?.button === button) record.expanded = value;
+        };
+        button.addEventListener('click', event => { event.stopPropagation(); setExpanded(!requestRecords.get(card)?.expanded); });
+        const abort = new AbortController();
+        description.addEventListener('focusin', () => setExpanded(true), { signal:abort.signal });
+        card.appendChild(button); card.dataset.m3RequestCard = 'true'; setExpanded(Boolean(expanded));
+        requestRecords.set(card, { url:href, identity, nodes, roles:new Map(nodes.map(n => [n, n.dataset.m3Request])), ids, button, owned:[button], abort, expanded:Boolean(expanded) });
+    }
+    function adaptPresentationCard(card) {
+        if (card.matches('.request-card, [data-m3-request-card]') || card.querySelector(':scope > h3 a[href*="/requests/"]')) compactRequest(card);
+        else compactCard(card);
+    }
+    function homeRails() {
+        if (path !== '/') return;
+        document.querySelectorAll('section.home-promo').forEach(section => {
+            section.querySelectorAll('div').forEach(grid => {
+                if (grid.closest('.swiper, .swiper-container, .fanfic-promo-carousel')) {
+                    grid.removeAttribute('data-m3-rail'); return;
+                }
+                const children = [...grid.children];
+                const cards = children.filter(n => n.tagName === 'A' && workLink(n) && n.querySelector('h3, h4'));
+                const valid = grid.matches('.fanfic-promo-grid')
+                    ? cards.length > 0 && cards.every(n => n.matches('.fanfic-promo-item'))
+                    : cards.length >= 2 && cards.length === children.length;
+                if (valid) grid.dataset.m3Rail = 'true'; else grid.removeAttribute('data-m3-rail');
+            });
+        });
+    }
+    const resumeLookups = new Set();
+    let resumeLookupAbort = new AbortController();
+    window.addEventListener('pagehide', () => resumeLookupAbort.abort());
+    window.addEventListener('pageshow', () => { if (resumeLookupAbort.signal.aborted) resumeLookupAbort = new AbortController(); });
+    function enrichResume(items) {
+        for (const item of items) {
+            if (item.title !== 'Сохранённая работа' || resumeLookups.has(item.ficId) || resumeLookups.size >= 3 || resumeLookupAbort.signal.aborted) continue;
+            resumeLookups.add(item.ficId);
+            const signal = resumeLookupAbort.signal;
+            FicbookCore.fetchHtml('/readfic/' + item.ficId, { signal, timeoutMs:6000, maxBytes:2 * 1024 * 1024 }).then(({ doc, url }) => {
+                if (signal.aborted || FicbookCore.readRoute(url)?.ficId !== item.ficId) return;
+                const hat = doc.querySelector('section.fanfic-hat');
+                const title = hat?.querySelector('h1')?.textContent;
+                if (!title?.trim()) return;
+                const src = hat.querySelector('.fanfic-hat-cover img, .fanfic-hat-cover-picture img')?.getAttribute('src');
+                FicbookCore.rememberWork({ ficId:item.ficId, title, coverUrl:src ? FicbookCore.httpUrl(src, url) : null });
+                renderHomeResume();
+            }).catch(() => {}); // Offline/challenge pages retain the saved chapter and progress.
+        }
+    }
+    let resumeView = null;
+    function resumeHealthy() {
+        if (!resumeView) return !document.getElementById('m3-home-resume');
+        const { section, rail, links } = resumeView;
+        return section.isConnected && document.getElementById(section.id) === section && section.querySelector('.m3-resume-rail') === rail &&
+            rail.children.length === links.size && [...rail.children].every(link => {
+                const item = links.get(link.dataset.resumeKey), text = link.querySelector('.m3-resume-text'), cover = link.querySelector('.m3-resume-cover');
+                return item?.node === link && link.href === item.url && text?.children.length === 3 && cover &&
+                    [...text.children].every((n, i) => n.textContent === item.text[i]);
+            });
+    }
+    function renderHomeResume() {
+        if (path !== '/') return;
+        if (!document.querySelector('section.home-promo, article.fanfic-inline, article[data-m3-compact], .categories-container')) {
+            resumeView?.section.remove(); resumeView = null; return;
+        }
+        const items = FicbookCore.readReadingHistory();
+        let section = document.getElementById('m3-home-resume');
+        if (!items.length) { section?.remove(); resumeView = null; return; }
+        if (section && (section !== resumeView?.section || section.querySelector('.m3-resume-rail') !== resumeView?.rail || !section.querySelector('.m3-home-heading'))) {
+            section.remove(); section = null; resumeView = null;
+        }
+        if (!section) {
+            section = document.createElement('section'); section.id = 'm3-home-resume'; section.dataset.m3Owned = 'resume';
+            const heading = document.createElement('h2'); heading.className = 'm3-home-heading'; heading.textContent = 'Продолжить чтение';
+            const rail = document.createElement('div'); rail.className = 'm3-resume-rail';
+            section.append(heading, rail);
+            const topBar = document.getElementById('m3-top-bar');
+            if (topBar) topBar.after(section);
+            else (document.querySelector('main, .book-inner') || document.body).prepend(section);
+            resumeView = { section, rail, links:new Map() };
+        }
+        const rail = section.querySelector('.m3-resume-rail');
+        const keys = new Set(), links = new Map();
+        for (const item of items) {
+            const key = item.ficId + '/' + item.partId; keys.add(key);
+            let link = [...rail.children].find(n => n.dataset.resumeKey === key);
+            if (link && (resumeView.links.get(key)?.node !== link || !link.querySelector('.m3-resume-cover') || link.querySelector('.m3-resume-text')?.children.length !== 3)) {
+                link.remove(); link = null;
+            }
+            if (!link) {
+                link = document.createElement('a'); link.dataset.resumeKey = key; link.className = 'm3-resume-card';
+                const cover = document.createElement('span'); cover.className = 'm3-resume-cover';
+                const text = document.createElement('span'); text.className = 'm3-resume-text';
+                text.append(document.createElement('strong'), document.createElement('span'), document.createElement('small'));
+                link.append(cover, text); rail.appendChild(link);
+                link.addEventListener('click', event => {
+                    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                    const current = FicbookCore.readReadingHistory().find(x => x.ficId + '/' + x.partId === key);
+                    if (current) FicbookCore.setNavigationIntent(current.url, { pct:current.pct });
+                });
+            }
+            link.href = item.url;
+            const values = [item.title, item.partTitle || 'Сохранённая глава', Math.round(item.pct * 100) + '% прочитано'];
+            links.set(key, { node:link, url:item.url, text:values });
+            [...link.querySelector('.m3-resume-text').children].forEach((n, i) => { if (n.textContent !== values[i]) n.textContent = values[i]; });
+            const cover = link.querySelector('.m3-resume-cover');
+            if (cover.dataset.src !== (item.coverUrl || '')) {
+                cover.dataset.src = item.coverUrl || ''; cover.replaceChildren();
+                if (item.coverUrl) { const img = document.createElement('img'); img.src = item.coverUrl; img.alt = ''; img.loading = 'lazy'; cover.append(img); }
+                else cover.appendChild(FicbookCore.createBookIcon());
+            }
+        }
+        [...rail.children].filter(n => !keys.has(n.dataset.resumeKey)).forEach(n => n.remove());
+        items.forEach((item, i) => {
+            const node = [...rail.children].find(n => n.dataset.resumeKey === item.ficId + '/' + item.partId);
+            if (rail.children[i] !== node) rail.insertBefore(node, rail.children[i] || null);
+        });
+        resumeView.links = links;
+        enrichResume(items);
+    }
+    function initPresentation() {
+        document.querySelectorAll(PRESENTATION_CARDS).forEach(adaptPresentationCard); homeRails(); renderHomeResume();
+        let scheduled = false, refreshTimer = null; const pending = new Set();
+        function reconcile() {
+            if (refreshTimer !== null) clearTimeout(refreshTimer);
+            refreshTimer = null;
+            scheduled = false; observer.disconnect();
+            try {
+                ensureHomeStyle();
+                pending.forEach(card => { if (card.isConnected) adaptPresentationCard(card); }); pending.clear();
+                homeRails(); renderHomeResume();
+            } finally {
+                // One failed/removed component must never disable updates for the whole page.
+                observe();
+            }
+        }
+        const observer = new MutationObserver(mutations => {
+            let homeChanged = !resumeHealthy();
+            for (const m of mutations) {
+                const target = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+                if (target?.closest('[data-m3-owned], #m3-home-resume')) continue;
+                const card = target?.closest(PRESENTATION_CARDS); if (card) pending.add(card);
+                for (const node of m.addedNodes) if (node.nodeType === 1) {
+                    if (node.matches(PRESENTATION_CARDS)) pending.add(node);
+                    node.querySelectorAll(PRESENTATION_CARDS).forEach(n => pending.add(n));
+                    if (path === '/' && (node.matches('section.home-promo') || node.querySelector('section.home-promo'))) homeChanged = true;
+                }
+                if (target?.closest('section.home-promo')) homeChanged = true;
+                for (const node of m.removedNodes) if (node.nodeType === 1 &&
+                    (node.id === 'm3-home-resume' || node.matches('section.home-promo') || node.querySelector('section.home-promo'))) homeChanged = true;
+            }
+            if ((!pending.size && !homeChanged) || scheduled) return;
+            scheduled = true;
+            // Unlike animation frames, this also runs while the document is not being painted.
+            refreshTimer = setTimeout(() => { refreshTimer = null; if (scheduled) reconcile(); }, 0);
+        });
+        const observe = () => observer.observe(document.body, { childList:true, subtree:true, characterData:true, attributes:true,
+            attributeFilter:['href', 'src', 'class', 'data-m3-rail', 'data-m3-compact', 'data-m3-card', 'data-m3-owned', 'data-m3-expanded', 'data-m3-request-card', 'data-m3-request', 'data-m3-request-expanded'] });
+        observe(); window.addEventListener('storage', renderHomeResume);
+        const refresh = () => { document.querySelectorAll(PRESENTATION_CARDS).forEach(card => pending.add(card)); reconcile(); };
+        window.addEventListener('pageshow', refresh);
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
     }
 
     // ─── Init ────────────────────────────────────────────────────────────────────
@@ -2275,6 +2777,7 @@
             revealPage();
         }
 
+        initPresentation();
         if (!document.getElementById('m3-bottom-nav')) {
             const profileInfo = getProfileInfo();
             document.body.appendChild(buildNav(profileInfo));

@@ -28,3 +28,9 @@ feather.png
 icon.jpg
 script.user.js
 org/
+
+# Checks (no Android packaging)
+node_modules/
+test-results/
+__pycache__/
+*.pyc

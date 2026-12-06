@@ -21,6 +21,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.lang.ref.WeakReference
+import android.content.pm.PackageManager
+import android.os.Build
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.zip.ZipFile
 
 object UpdateChecker {
 
@@ -43,74 +49,141 @@ object UpdateChecker {
     private val downloadExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    // Allow release growth while bounding downloads to 1 GiB.
+    private const val MAX_APK_BYTES = 1024 * 1024 * 1024L
+    private data class Release(val version: String, val notes: String, val url: String, val size: Long, val digest: String?)
+    private class Job(activity: Activity) {
+        val owner = WeakReference(activity)
+        val cancelled = AtomicBoolean(false)
+        @Volatile var connection: HttpURLConnection? = null
+        var dialog: Dialog? = null
+        var progress: ((Float) -> Unit)? = null
+        var failed: (() -> Unit)? = null
+        fun stop() {
+            cancelled.set(true)
+            connection?.disconnect()
+            connection = null
+            progress = null; failed = null
+            val activeDialog = dialog
+            dialog = null
+            activeDialog?.dismiss()
+        }
+    }
+    private val jobs = mutableListOf<Job>() // Accessed only on the main thread.
+
+    fun cancel(activity: Activity) {
+        jobs.filter { it.owner.get() === activity }.toList().forEach { job ->
+            jobs.remove(job); job.stop()
+        }
+    }
+
+    private fun post(job: Job, onUnavailable: () -> Unit = {}, action: (Activity) -> Unit) {
+        mainHandler.post {
+            val activity = job.owner.get()
+            if (!job.cancelled.get() && activity != null && !activity.isFinishing && !activity.isDestroyed) {
+                try { action(activity) }
+                catch (_: Exception) { onUnavailable(); jobs.remove(job); job.stop() }
+            } else onUnavailable()
+        }
+    }
+
+    private fun connection(job: Job, address: String): HttpURLConnection {
+        var url = URL(address)
+        repeat(6) {
+            val host = url.host.lowercase(java.util.Locale.ROOT)
+            require(url.protocol == "https" && url.userInfo == null &&
+                (host == "api.github.com" || host == "github.com" || host == "objects.githubusercontent.com" ||
+                    host == "release-assets.githubusercontent.com" || host.endsWith(".githubusercontent.com")))
+            check(!job.cancelled.get())
+            val conn = url.openConnection() as HttpURLConnection
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = 15000; conn.readTimeout = 15000
+            conn.setRequestProperty("Accept", "application/octet-stream, application/vnd.github+json")
+            job.connection = conn
+            try {
+                check(!job.cancelled.get())
+                val status = conn.responseCode
+                if (status in setOf(301, 302, 303, 307, 308)) {
+                    val next = conn.getHeaderField("Location") ?: error("Missing redirect")
+                    url = URL(url, next); conn.disconnect()
+                } else {
+                    require(status == 200)
+                    return conn
+                }
+            } catch (error: Exception) { conn.disconnect(); throw error }
+        }
+        error("Too many redirects")
+    }
+
     fun check(context: Context) {
+        val activity = context as? Activity ?: return
+        if (activity.packageName.endsWith(".debug") || activity.isFinishing || activity.isDestroyed ||
+            jobs.any { it.owner.get() === activity && !it.cancelled.get() }) return
+        val app = activity.applicationContext
+        val job = Job(activity); jobs.add(job)
         checkExecutor.execute {
             try {
-                val conn = URL(GITHUB_API).openConnection() as HttpURLConnection
-                conn.connectTimeout = 5000
-                conn.readTimeout = 5000
-                conn.setRequestProperty("Accept", "application/vnd.github.v3+json")
-                if (conn.responseCode != 200) { conn.disconnect(); return@execute }
-                val json = conn.inputStream.bufferedReader().use { it.readText() }
-                conn.disconnect()
-
-                val obj = JSONObject(json)
-                val tagName = obj.getString("tag_name").trimStart('v')
-                val body = obj.optString("body", "")
-
-                val assets = obj.getJSONArray("assets")
-                var apkUrl: String? = null
-                for (i in 0 until assets.length()) {
-                    val asset = assets.getJSONObject(i)
-                    if (asset.getString("name").endsWith(".apk")) {
-                        apkUrl = asset.getString("browser_download_url")
-                        break
+                val conn = connection(job, GITHUB_API)
+                val json = try { conn.inputStream.use { input ->
+                    val output = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    while (true) {
+                        check(!job.cancelled.get())
+                        val count = input.read(buffer); if (count == -1) break
+                        require(output.size() + count <= 1_000_000)
+                        output.write(buffer, 0, count)
                     }
+                    output.toString("UTF-8")
+                } } finally { conn.disconnect(); job.connection = null }
+                val obj = JSONObject(json)
+                require(!obj.optBoolean("prerelease") && !obj.optBoolean("draft"))
+                val version = obj.getString("tag_name").removePrefix("v")
+                val current = app.packageManager.getPackageInfo(app.packageName, 0).versionName ?: error("Missing version")
+                if (!isNewer(version, current)) { post(job) { cancel(it) }; return@execute }
+                val assets = obj.getJSONArray("assets")
+                val apks = (0 until assets.length()).map { assets.getJSONObject(it) }
+                    .filter { it.optString("name").endsWith(".apk") }
+                // Do not guess between architecture-specific or otherwise ambiguous releases.
+                val asset = apks.singleOrNull() ?: error("Ambiguous release")
+                val size = asset.optLong("size", -1)
+                require(size in 1..MAX_APK_BYTES)
+                val release = Release(version, obj.optString("body"), asset.getString("browser_download_url"),
+                    size, asset.optString("digest").takeIf { it.matches(Regex("sha256:[0-9a-fA-F]{64}")) })
+                val prefs = app.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+                val later = prefs.getLong(PREF_LATER_TIMESTAMP, 0L)
+                if (prefs.getString(PREF_SKIPPED, null) == version ||
+                    (System.currentTimeMillis() - later in 0 until LATER_THROTTLE_MS)) {
+                    post(job) { cancel(it) }; return@execute
                 }
-                if (apkUrl == null) return@execute
-
-                val current = context.packageManager
-                    .getPackageInfo(context.packageName, 0).versionName ?: return@execute
-
-                if (!isNewer(tagName, current)) return@execute
-
-                val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                if (prefs.getString(PREF_SKIPPED, null) == tagName) return@execute
-
-                val laterTs = prefs.getLong(PREF_LATER_TIMESTAMP, 0L)
-                if (laterTs > 0 && System.currentTimeMillis() - laterTs < LATER_THROTTLE_MS) return@execute
-
-                val apkUrlFinal = apkUrl
-                mainHandler.post {
-                    // Не показываем диалог если Activity уже закрыта
-                    if (context is Activity && (context.isFinishing || context.isDestroyed)) return@post
-                    showDialog(context, tagName, body, apkUrlFinal, prefs)
-                }
-            } catch (_: Exception) {}
+                post(job) { showDialog(it, release, prefs, job) }
+            } catch (_: Exception) { post(job) { cancel(it) } }
         }
     }
 
     private fun isNewer(remote: String, current: String): Boolean {
-        fun parts(v: String) = v.split(".").mapNotNull { it.toIntOrNull() }
-        val r = parts(remote)
-        val c = parts(current)
+        val pattern = Regex("[0-9]+(?:\\.[0-9]+){0,3}")
+        if (!pattern.matches(remote) || !pattern.matches(current)) return false
+        val r = remote.split('.').map { it.toLongOrNull() ?: return false }
+        val c = current.split('.').map { it.toLongOrNull() ?: return false }
         for (i in 0 until maxOf(r.size, c.size)) {
-            val rv = r.getOrElse(i) { 0 }
-            val cv = c.getOrElse(i) { 0 }
-            if (rv > cv) return true
-            if (rv < cv) return false
+            val rv = r.getOrElse(i) { 0L }; val cv = c.getOrElse(i) { 0L }
+            if (rv != cv) return rv > cv
         }
         return false
     }
 
     private fun showDialog(
         context: Context,
-        version: String,
-        notes: String,
-        apkUrl: String,
-        prefs: android.content.SharedPreferences
+        release: Release,
+        prefs: android.content.SharedPreferences,
+        job: Job
     ) {
+        val version = release.version
+        val notes = release.notes
         val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar)
+        job.dialog = dialog
+        dialog.setOnCancelListener { job.stop() }
+        dialog.setOnDismissListener { jobs.remove(job); job.stop() }
         dialog.window?.apply {
             setBackgroundDrawableResource(android.R.color.transparent)
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -202,6 +275,7 @@ object UpdateChecker {
         }
         trackBg.addView(progressFill)
         var progressAnimator: ObjectAnimator? = null
+        dialog.setOnDismissListener { progressAnimator?.cancel(); jobs.remove(job); job.stop() }
 
         progressBlock.addView(progressLabel, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
             bottomMargin = dp(10)
@@ -257,12 +331,11 @@ object UpdateChecker {
             prefs.edit().putString(PREF_SKIPPED, version).apply()
             dialog.dismiss()
         }
-        val cancelled = AtomicBoolean(false)
         val btnClose = makeSecondaryBtn("Закрыть").apply {
             visibility = View.GONE
             setTextColor(Color.parseColor(COLOR_PRIMARY))
             setOnClickListener {
-                cancelled.set(true)
+                job.stop()
                 dialog.dismiss()
             }
         }
@@ -277,13 +350,20 @@ object UpdateChecker {
             secondaryRow.visibility = View.GONE
             progressBlock.visibility = View.VISIBLE
             btnClose.visibility = View.VISIBLE
-            downloadAndInstall(context, apkUrl, progressFill, progressLabel, dialog, cancelled,
-                getAnimator = { progressAnimator },
-                setAnimator = { progressAnimator = it },
-                onError = {
-                progressLabel.text = "Ошибка загрузки. Попробуйте позже."
+            job.progress = { scale ->
+                progressAnimator?.cancel()
+                progressAnimator = ObjectAnimator.ofFloat(progressFill, "scaleX", progressFill.scaleX, scale).apply {
+                    duration = 120; start()
+                }
+                progressLabel.text = "Загрузка... " + (scale * 100).toInt() + "%"
+            }
+            job.failed = {
+                progressLabel.text = "Не удалось проверить или установить обновление. Повторите попытку."
                 progressLabel.setTextColor(Color.parseColor(COLOR_ERROR))
-            })
+                btnUpdate.text = "Повторить"; btnUpdate.visibility = View.VISIBLE
+                secondaryRow.visibility = View.VISIBLE
+            }
+            downloadAndInstall(context.applicationContext, release, job)
         }
 
         secondaryRow.addView(btnSkip, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -299,82 +379,101 @@ object UpdateChecker {
         dialog.show()
     }
 
-    private fun downloadAndInstall(
-        context: Context,
-        url: String,
-        progressFill: View,
-        progressLabel: TextView,
-        dialog: Dialog,
-        cancelled: AtomicBoolean,
-        getAnimator: () -> ObjectAnimator?,
-        setAnimator: (ObjectAnimator?) -> Unit,
-        onError: () -> Unit
-    ) {
+    @Suppress("DEPRECATION")
+    private fun validateApk(context: Context, file: File) {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val installed = pm.getPackageInfo(context.packageName, flags)
+        val archive = pm.getPackageArchiveInfo(file.absolutePath, flags) ?: error("Invalid APK")
+        require(archive.packageName == context.packageName)
+        val archiveCode = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
+        val currentCode = if (Build.VERSION.SDK_INT >= 28) installed.longVersionCode else installed.versionCode.toLong()
+        require(archiveCode > currentCode)
+        fun signatures(info: android.content.pm.PackageInfo): Set<String> {
+            val values = if (Build.VERSION.SDK_INT >= 28) info.signingInfo?.apkContentsSigners else info.signatures
+            return values.orEmpty().map { signature ->
+                MessageDigest.getInstance("SHA-256").digest(signature.toByteArray()).joinToString("") { "%02x".format(it) }
+            }.toSet()
+        }
+        val expected = signatures(installed)
+        require(expected.isNotEmpty() && signatures(archive) == expected)
+        ZipFile(file).use { zip ->
+            val abis = zip.entries().asSequence().map { it.name }.filter { it.startsWith("lib/") && it.endsWith(".so") }
+                .map { it.split('/')[1] }.toSet()
+            require(abis.isEmpty() || Build.SUPPORTED_ABIS.any { it in abis })
+        }
+    }
+
+    private fun downloadAndInstall(context: Context, release: Release, job: Job) {
         downloadExecutor.execute {
+            val dir = File(context.cacheDir, "updates")
+            val partial = File(dir, UUID.randomUUID().toString() + ".part")
+            var ready: File? = null
             try {
-                val dir = File(context.cacheDir, "updates").apply { mkdirs() }
-                val file = File(dir, "update.apk")
-
-                val conn = URL(url).openConnection() as HttpURLConnection
+                check(dir.isDirectory || dir.mkdirs())
+                // Never overwrite an APK that an installer may still be reading.
+                dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > LATER_THROTTLE_MS }
+                    ?.forEach { it.delete() }
+                val conn = connection(job, release.url)
+                val hash = MessageDigest.getInstance("SHA-256")
                 try {
-                    conn.connectTimeout = 15000
-                    conn.readTimeout = 60000
-                    conn.connect()
-                    val total = conn.contentLength
-
-                    conn.inputStream.use { input ->
-                        file.outputStream().use { output ->
-                            val buf = ByteArray(32768)
-                            var downloaded = 0L
-                            var n: Int
-                            var lastUiUpdate = 0L
-                            while (input.read(buf).also { n = it } != -1) {
-                                if (cancelled.get()) return@execute
-                                output.write(buf, 0, n)
-                                downloaded += n
-                                if (total > 0) {
-                                    val now = System.currentTimeMillis()
-                                    if (now - lastUiUpdate >= 100) {
-                                        lastUiUpdate = now
-                                        val scale = (downloaded.toFloat() / total).coerceIn(0f, 1f)
-                                        mainHandler.post {
-                                            if (progressFill.isAttachedToWindow) {
-                                                getAnimator()?.cancel()
-                                                val anim = ObjectAnimator.ofFloat(progressFill, "scaleX", progressFill.scaleX, scale)
-                                                anim.duration = 120
-                                                anim.start()
-                                                setAnimator(anim)
-                                                progressLabel.text = "Загрузка... ${(scale * 100).toInt()}%"
-                                            }
-                                        }
-                                    }
-                                }
+                    val length = conn.contentLengthLong
+                    require(length <= MAX_APK_BYTES && (length < 0 || length == release.size))
+                    conn.inputStream.use { input -> partial.outputStream().use { output ->
+                        val buffer = ByteArray(32768)
+                        var downloaded = 0L; var lastUpdate = 0L
+                        while (true) {
+                            check(!job.cancelled.get())
+                            val n = input.read(buffer); if (n == -1) break
+                            downloaded += n; require(downloaded <= release.size && downloaded <= MAX_APK_BYTES)
+                            output.write(buffer, 0, n); hash.update(buffer, 0, n)
+                            val now = System.currentTimeMillis()
+                            if (now - lastUpdate >= 100) {
+                                lastUpdate = now
+                                val scale = downloaded.toFloat() / release.size
+                                post(job) { job.progress?.invoke(scale) }
                             }
                         }
-                    }
-                } finally {
-                    conn.disconnect()
+                        require(downloaded == release.size)
+                    } }
+                } finally { conn.disconnect(); job.connection = null }
+                release.digest?.let { expected ->
+                    val actual = hash.digest().joinToString("") { "%02x".format(it) }
+                    require(actual.equals(expected.removePrefix("sha256:"), ignoreCase = true))
                 }
-
-                if (cancelled.get()) return@execute
-
-                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-                val intent = Intent(Intent.ACTION_VIEW).apply {
-                    setDataAndType(uri, "application/vnd.android.package-archive")
-                    flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK
-                }
-                mainHandler.post {
-                    if (context is Activity && !context.isFinishing && !context.isDestroyed) {
-                        dialog.dismiss()
-                        context.startActivity(intent)
+                validateApk(context, partial)
+                require(context.packageManager.getPackageArchiveInfo(partial.absolutePath, 0)?.versionName == release.version)
+                check(!job.cancelled.get())
+                val apk = File(dir, partial.name.removeSuffix(".part") + ".apk")
+                check(partial.renameTo(apk)); ready = apk
+                // Ownership transfers to the UI callback. Worker cleanup must not race the installer.
+                post(job, onUnavailable = { apk.delete() }) { activity ->
+                    // Dismiss happens before its listener is dispatched; don't launch in that gap.
+                    if (job.dialog?.isShowing != true) {
+                        apk.delete(); jobs.remove(job); job.stop(); return@post
                     }
+                    try {
+                        // Keep the dialog for retry after granting the installer permission.
+                        if (Build.VERSION.SDK_INT >= 26 && !context.packageManager.canRequestPackageInstalls()) {
+                            activity.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                android.net.Uri.parse("package:" + context.packageName)))
+                            apk.delete(); job.failed?.invoke()
+                        } else {
+                            val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", apk)
+                            activity.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(uri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            })
+                            // Installer reads asynchronously; retain the validated file.
+                            job.dialog?.dismiss()
+                        }
+                    } catch (_: Exception) { apk.delete(); job.failed?.invoke() }
                 }
             } catch (_: Exception) {
-                mainHandler.post {
-                    if (!cancelled.get() && context is Activity && !context.isFinishing && !context.isDestroyed) {
-                        onError()
-                    }
-                }
+                ready?.delete()
+                post(job) { job.failed?.invoke() }
+            } finally {
+                partial.delete()
             }
         }
     }

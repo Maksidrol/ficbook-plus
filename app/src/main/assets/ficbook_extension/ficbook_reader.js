@@ -5,9 +5,9 @@
     // /readfic/{ficId}              — однотомное произведение
     // /readfic/{ficId}/{partId}     — глава (partId = UUID или число)
     // Служебные суффиксы (/thanks-author-page, /rate-page и т.п.) не совпадают.
-    if (!/^\/readfic\/[^/?#]+(\/(?:[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}|\d+)(\/.*)?)?$/.test(window.location.pathname)) return;
+    if (!globalThis.FicbookCore?.readRoute()) return;
 
-    try { localStorage.setItem('darkTheme', '1'); } catch (_) {}
+    // Shared Core also keeps challenge/error documents dark when this UI is removed.
 
     try {
     const style = document.createElement('style');
@@ -105,6 +105,7 @@ const DEFAULT_SETTINGS = {
 const STORAGE_KEYS = {
     // localStorage
     settings: 'ficbook_m3_settings',
+    chapterAnchor: (ficId, partId) => 'fic_anchor_' + ficId + '_' + (partId || 'root'),
     chapterPos: (ficId, partId) => `fic_pos_${ficId}_${partId || 'root'}`,
     lastActive: (ficId) => `fic_last_active_${ficId}`,
     // sessionStorage
@@ -265,11 +266,33 @@ class SettingsManager {
             const raw = localStorage.getItem(STORAGE_KEYS.settings);
             if (raw) {
                 const parsed = JSON.parse(raw);
-                this.data = { ...DEFAULT_SETTINGS, ...parsed };
+                this.data = this.normalize(parsed);
             }
         } catch (e) {
             console.error('[Settings] Ошибка загрузки настроек:', e);
         }
+    }
+
+    normalize(parsed) {
+        const data = { ...DEFAULT_SETTINGS };
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return data;
+        for (const [key, limits] of Object.entries(READER_LIMITS)) {
+            const value = Number(parsed[key]);
+            if (Number.isFinite(value) && parsed[key] !== null && parsed[key] !== '') {
+                data[key] = Math.max(limits.min, Math.min(limits.max, value));
+            }
+        }
+        for (const [key, values] of Object.entries({
+            fontFamily: FONTS.map(item => item.value), textAlign: ALIGNMENTS.map(item => item.value),
+            readingMode: READING_MODES.map(item => item.value), tapZones: ['split50', 'classic', 'rightHand', 'leftHand']
+        })) {
+            if (values.includes(parsed[key])) data[key] = parsed[key];
+        }
+        data.hyphens = [true, 'true', 'auto'].includes(parsed.hyphens) ? 'auto' : 'none';
+        for (const key of ['customBg', 'customText']) {
+            if (typeof parsed[key] === 'string' && /^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(parsed[key])) data[key] = parsed[key];
+        }
+        return data;
     }
 
     save() {
@@ -285,9 +308,12 @@ class SettingsManager {
     }
 
     set(key, value) {
-        this.data[key] = value;
+        if (!Object.hasOwn(DEFAULT_SETTINGS, key)) return;
+        const normalized = this.normalize({ ...this.data, [key]: value })[key];
+        if (this.data[key] === normalized) return;
+        this.data[key] = normalized;
         this.save();
-        this.notify(key, value);
+        this.notify(key, normalized);
     }
 
     subscribe(key, callback) {
@@ -340,7 +366,7 @@ const OverlayManager = (() => {
     }
 
     function hasActive() {
-        return stack.length > 0 && isActive(stack[stack.length - 1]);
+        return stack.length > 0;
     }
 
     // Поднять id на вершину стека, закрыв всё остальное (взаимоисключение).
@@ -355,6 +381,8 @@ const OverlayManager = (() => {
         // состоянии: если pop() был бы внутри close(), брошенный из close()
         // exception прерывал бы цикл, оставляя следующие элементы в стеке.
         const toClose = stack.splice(0, stack.length);
+        const readerContent = document.getElementById('clean-reader-container');
+        if (readerContent) readerContent.inert = false;
         for (const closedId of toClose) {
             const api = registry.get(closedId);
             if (api) {
@@ -363,6 +391,8 @@ const OverlayManager = (() => {
         }
 
         stack.push(id);
+        const content = document.getElementById('clean-reader-container');
+        if (content) content.inert = true;
     }
 
     function open(id) {
@@ -384,7 +414,11 @@ const OverlayManager = (() => {
         if (at !== -1) stack.splice(at, 1);
 
         const api = registry.get(id);
-        if (api && api.isOpen()) api.close();
+        if (!stack.length) {
+            const content = document.getElementById('clean-reader-container');
+            if (content) content.inert = false;
+        }
+        if (api && (at !== -1 || api.isOpen())) api.close();
     }
 
     // Escape-диспетч: закрывает верхнее окно. Возвращает false, когда ничего
@@ -397,6 +431,72 @@ const OverlayManager = (() => {
 
     return { register, isActive, hasActive, open, markOpen, close, closeTop };
 })();
+
+FicbookCore.registerBackHandler(() => {
+    if (OverlayManager.closeTop()) return true;
+    if (isCardDockExpanded()) { setCardDockExpanded(false); return true; }
+    if (document.body.classList.contains('is-text-selection-mode')) { setTextSelectionMode(false); return true; }
+    return false;
+});
+
+const chaptersRequests = new Map();
+
+const CHAPTERS_CACHE_TTL_MS = 5 * 60 * 1000;
+
+let navigationGeneration = 0;
+
+let navigationAbort = null;
+
+let activeMountedUrl = null;
+
+let initialNavigationIntent = null;
+
+let tocLoadGeneration = 0;
+
+const positionTracker = FicbookProgress.create({
+    getContent: () => contentScrollEl || document.querySelector('#content'),
+    setRestoring: value => { isRestoringPosition = value; },
+    isBlocked: () => isRestoringPosition || isSpaNavigating || isScrubberDragging,
+    waitForFonts: () => ensureWebFontLoaded(settings.get('fontFamily')),
+    anchorKey: (ficId, partId) => STORAGE_KEYS.chapterAnchor(ficId, partId),
+    onMetrics: () => recalculateMetrics()
+});
+
+function validateChapterList(list, ficId) {
+    if (!Array.isArray(list)) return [];
+    return list.flatMap(ch => {
+        const href = absoluteUrl(ch?.href);
+        const route = href && FicbookCore.readRoute(href);
+        if (!route || route.ficId !== ficId || typeof ch.title !== 'string') return [];
+        return [{ title: ch.title.slice(0, 2000), info: typeof ch.info === 'string' ? ch.info.slice(0, 2000) : '',
+            href, partId: route.partId, isCurrent: route.partId === getFicParams().partId }];
+    }).map((ch, i) => ({ ...ch, index: i + 1 }));
+}
+
+function cachedChapters(ficId, { freshOnly = false } = {}) {
+    let record = chaptersCache.get(ficId);
+    if (!record) record = FicbookCore.jsonRead(FicbookCore.storage('sessionStorage'), STORAGE_KEYS.chaptersList(ficId));
+    if (Array.isArray(record)) record = { version: 1, updatedAt: 0, items: record };
+    if (record?.version !== 1 || !Number.isFinite(record.updatedAt)) return null;
+    const age = Date.now() - record.updatedAt;
+    if (age < 0 || (freshOnly && age >= CHAPTERS_CACHE_TTL_MS)) return null;
+    const items = validateChapterList(record.items, ficId);
+    if (!items.length) return null;
+    chaptersCache.set(ficId, { version: 1, updatedAt: record.updatedAt, items });
+    return items;
+}
+
+function navigateFull(target, { fresh = false, pct = null } = {}) {
+    setReadIntent(target, { fresh, pct });
+    window.location.assign(target);
+}
+
+function setTextSelectionMode(enabled) {
+    document.body.classList.toggle('is-text-selection-mode', Boolean(enabled));
+    const exit = document.getElementById('m3-text-selection-exit');
+    if (exit) exit.hidden = !enabled;
+    if (!enabled) window.getSelection()?.removeAllRanges();
+}
 
 // --- core/dom.js ---
 // Гарантируем корректную настройку области просмотра под экраны с вырезами (Safe Area)
@@ -411,6 +511,9 @@ function ensureViewportMeta() {
 }
 
 ensureViewportMeta();
+const visibilityStyle = document.createElement('style');
+visibilityStyle.textContent = '#m3-text-selection-exit[hidden],.m3-card-dock-read-action-pill[hidden]{display:none!important}';
+(document.head || document.documentElement).appendChild(visibilityStyle);
 
 // Один парсер на все фрагменты: sanitizeHtml() и API-модули переиспользуют
 // его вместо аллокации нового DOMParser на каждый ответ/фрагмент.
@@ -441,29 +544,7 @@ function createSvgIcon(svgString) {
 // вёрстки Ficbook может сломать раскладку #clean-reader-container. Фрагмент
 // парсится через DOMParser и очищается от исполняемого и от утечек стилей
 // до injection через innerHTML.
-function sanitizeHtml(html) {
-    if (!html) return '';
-
-    const doc = sharedDomParser.parseFromString(`<div>${html}</div>`, 'text/html');
-    const root = doc.body.firstElementChild || doc.body;
-
-    root.querySelectorAll('script, style, iframe, object, embed, link, meta, noscript').forEach((node) => {
-        node.remove();
-    });
-
-    root.querySelectorAll('*').forEach((node) => {
-        [...node.attributes].forEach((attr) => {
-            const name = attr.name.toLowerCase();
-            if (name.startsWith('on')) {
-                node.removeAttribute(attr.name);
-            } else if ((name === 'href' || name === 'src') && attr.value.trim().toLowerCase().startsWith('javascript:')) {
-                node.removeAttribute(attr.name);
-            }
-        });
-    });
-
-    return root.innerHTML;
-}
+function sanitizeHtml(html) { return FicbookCore.sanitizeHtml(html); }
 
 function el(tag, { className = '', text = '', attrs = {}, events = {} } = {}, children = []) {
     const node = document.createElement(tag);
@@ -548,12 +629,8 @@ function createCircularProgress(fraction = 0) {
 let currentPagedIndex = 1;
 
 function getFicParams() {
-    const path = window.location.pathname;
-    const match = path.match(/\/readfic\/([^/?#]+)(?:\/([^/?#]+))?/);
-    return {
-        ficId: match ? match[1] : null,
-        partId: match && match[2] ? match[2] : null
-    };
+    const route = FicbookCore.readRoute();
+    return { ficId: route?.ficId || null, partId: route?.partId || null };
 }
 
 function getPageWidth(element) {
@@ -619,45 +696,30 @@ const WEB_FONT_URLS = {
     'PT Sans': 'https://fonts.googleapis.com/css2?family=PT+Sans:ital,wght@0,400;0,700;1,400;1,700&display=swap'
 };
 
-const loadedWebFonts = new Set();
+const loadedWebFonts = new Map();
 
 function ensureWebFontLoaded(fontFamily) {
-    if (!fontFamily) return;
-
-    // Match the first family name inside a CSS font stack
-    const firstFamily = fontFamily.split(',')[0].trim().replace(/^["']|["']$/g, '');
+    if (typeof fontFamily !== 'string') return Promise.resolve();
+    const firstFamily = fontFamily.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
     const url = WEB_FONT_URLS[firstFamily];
-    if (!url || loadedWebFonts.has(firstFamily)) return;
-
-    loadedWebFonts.add(firstFamily);
-
-    const head = document.head || document.documentElement;
-    if (!head.querySelector('link[rel="preconnect"][href^="https://fonts.gstatic.com"]')) {
-        const preconnectGstatic = document.createElement('link');
-        preconnectGstatic.rel = 'preconnect';
-        preconnectGstatic.href = 'https://fonts.gstatic.com';
-        preconnectGstatic.crossOrigin = '';
-        head.appendChild(preconnectGstatic);
-    }
-    if (!head.querySelector('link[rel="preconnect"][href^="https://fonts.googleapis.com"]')) {
-        const preconnectGoogleapis = document.createElement('link');
-        preconnectGoogleapis.rel = 'preconnect';
-        preconnectGoogleapis.href = 'https://fonts.googleapis.com';
-        head.appendChild(preconnectGoogleapis);
-    }
-
-    const link = document.createElement('link');
-    link.rel = 'stylesheet';
-    link.href = url;
-    // Неблокирующая загрузка: стилевой лист тянется в «печатном» контексте,
-    // не стопоря первичный рендер; применившись, он переключается на all.
-    // document.fonts.ready в scroll-tracker всё равно дождётся реальной
-    // готовности шрифта перед пересчётом позиции.
-    link.media = 'print';
-    link.onload = () => {
-        link.media = 'all';
-    };
-    head.appendChild(link);
+    if (!url) return Promise.resolve();
+    if (loadedWebFonts.has(firstFamily)) return loadedWebFonts.get(firstFamily);
+    const promise = new Promise(resolve => {
+        const head = document.head || document.documentElement;
+        const link = document.createElement('link');
+        link.rel = 'stylesheet'; link.href = url; link.media = 'print';
+        let finished = false;
+        const finish = () => { if (finished) return; finished = true; clearTimeout(timer); resolve(); };
+        const timer = setTimeout(finish, 3000);
+        link.onload = () => {
+            link.media = 'all';
+            Promise.resolve(document.fonts?.load('18px "' + firstFamily + '"')).then(finish, finish);
+        };
+        link.onerror = () => { loadedWebFonts.delete(firstFamily); link.remove(); finish(); };
+        head.appendChild(link);
+    });
+    loadedWebFonts.set(firstFamily, promise);
+    return promise;
 }
 
 function applyTypographySettings() {
@@ -682,32 +744,12 @@ function applyTypographySettings() {
 // Bootstrap phase: wired from initReaderMode(), after all modules are
 // declared — no typeof guards needed for cross-module calls.
 function setupSettingsSubscriptions() {
-    settings.subscribe('fontSize', () => {
-        applyTypographySettings();
-        recalculateMetrics();
-    });
-    settings.subscribe('lineHeight', () => {
-        applyTypographySettings();
-        recalculateMetrics();
-    });
-    settings.subscribe('fontFamily', () => {
-        applyTypographySettings();
-        recalculateMetrics();
-    });
-    settings.subscribe('textAlign', applyTypographySettings);
-    settings.subscribe('hyphens', () => {
-        applyTypographySettings();
-        recalculateMetrics();
-    });
-    settings.subscribe('readingMode', (mode) => {
-        applyReadingMode(mode);
-    });
-    settings.subscribe('customBg', (color) => {
-        applyThemeColors(color, null);
-    });
-    settings.subscribe('customText', (color) => {
-        applyThemeColors(null, color);
-    });
+    for (const key of ['fontSize', 'lineHeight', 'fontFamily', 'textAlign', 'hyphens']) {
+        settings.subscribe(key, () => { void positionTracker.reflow(applyTypographySettings); });
+    }
+    settings.subscribe('readingMode', mode => { void applyReadingMode(mode); });
+    settings.subscribe('customBg', color => applyThemeColors(color, null));
+    settings.subscribe('customText', color => applyThemeColors(null, color));
 }
 
 // Первичное применение стилей — сразу при старте скрипта (до инициализации
@@ -721,58 +763,25 @@ const chaptersCache = new Map();
 // Background cache warm: pre-populates the in-memory Map from
 // sessionStorage before the TOC first asks for the list. No fetch, no
 // DOM dependency — pure parsing, safe to run at idle.
-function warmChaptersCache() {
-    const { ficId } = getFicParams();
-    if (!ficId || chaptersCache.has(ficId)) return;
+function warmChaptersCache() { const { ficId } = getFicParams(); if (ficId) cachedChapters(ficId); }
 
-    try {
-        const sessionCache = sessionStorage.getItem(STORAGE_KEYS.chaptersList(ficId));
-        if (sessionCache) {
-            const parsed = JSON.parse(sessionCache);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-                chaptersCache.set(ficId, parsed);
-            }
-        }
-    } catch (_) {}
-}
-
-async function fetchChaptersList(ficId) {
+async function fetchChaptersList(ficId, { forceRefresh = false } = {}) {
     if (!ficId) return [];
-    if (chaptersCache.has(ficId)) return chaptersCache.get(ficId);
-
-    try {
-        const sessionCache = sessionStorage.getItem(STORAGE_KEYS.chaptersList(ficId));
-        if (sessionCache) {
-            const parsed = JSON.parse(sessionCache);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-                chaptersCache.set(ficId, parsed);
-                return parsed;
-            }
+    const cache = cachedChapters(ficId, { freshOnly: true });
+    if (cache && !forceRefresh) return cache;
+    if (chaptersRequests.has(ficId)) return chaptersRequests.get(ficId);
+    const promise = (async () => {
+        let parts = !forceRefresh ? document.querySelectorAll('.list-of-fanfic-parts li.part') : [];
+        if (!parts.length) {
+            const result = await FicbookCore.fetchHtml('/readfic/' + encodeURIComponent(ficId));
+            parts = result.doc.querySelectorAll('.list-of-fanfic-parts li.part');
         }
-    } catch (_) {}
-
-    let partElements = document.querySelectorAll('.list-of-fanfic-parts li.part');
-    if (!partElements.length) {
-        const response = await fetch(`/readfic/${ficId}`);
-        if (!response.ok) {
-            throw new Error(`Ошибка загрузки: HTTP ${response.status}`);
-        }
-        const html = await response.text();
-        const doc = sharedDomParser.parseFromString(html, 'text/html');
-        partElements = doc.querySelectorAll('.list-of-fanfic-parts li.part');
-    }
-
-    const { partId: currentPartId } = getFicParams();
-    const list = parseChapterList(partElements, currentPartId);
-
-    if (list.length > 0) {
-        chaptersCache.set(ficId, list);
-        try {
-            sessionStorage.setItem(STORAGE_KEYS.chaptersList(ficId), JSON.stringify(list));
-        } catch (_) {}
-    }
-
-    return list;
+        const list = parseChapterList(parts, getFicParams().partId);
+        seedChaptersCacheFromCard(ficId, list);
+        return list;
+    })();
+    chaptersRequests.set(ficId, promise);
+    try { return await promise; } finally { if (chaptersRequests.get(ficId) === promise) chaptersRequests.delete(ficId); }
 }
 
 // --- api/work-info.js ---
@@ -780,40 +789,18 @@ async function fetchChaptersList(ficId) {
 // One-shot — consumed and removed by routePage() on every load. Exists solely
 // to disambiguate one-part works, where card and chapter text share the root
 // /readfic/{ficId} URL ("always show the card at root" decision).
-function consumeReadIntent() {
-    let hasIntent = false;
-    try {
-        hasIntent = sessionStorage.getItem(STORAGE_KEYS.readIntent) === '1';
-        sessionStorage.removeItem(STORAGE_KEYS.readIntent);
-    } catch (_) {}
-    return hasIntent;
-}
+function consumeReadIntent() { return FicbookCore.peekNavigationIntent().read; }
 
-function setReadIntent() {
-    try {
-        sessionStorage.setItem(STORAGE_KEYS.readIntent, '1');
-    } catch (_) {}
-}
+function setReadIntent(target = window.location.href, options = {}) { FicbookCore.setNavigationIntent(target, options); }
 
 // Which ficbook page state are we on? URL shape is primary, DOM presence
 // resolves the one-part case where root serves the chapter text.
 function detectPageState() {
     const { ficId, partId } = getFicParams();
-
-    const hasChapterText = Boolean(document.querySelector('div#content.js-part-text'));
-    const hasWorkHat = Boolean(
-        document.querySelector('section.fanfic-hat, section.chapter-info') ||
-        document.querySelector('ul.list-of-fanfic-parts')
-    );
-
-    if (partId || hasChapterText) {
-        return { state: 'chapter', ficId, partId };
-    }
-
-    if (hasWorkHat || ficId) {
-        return { state: 'work', ficId, partId: null };
-    }
-
+    const hasText = !!document.querySelector('div#content.js-part-text');
+    const hasHat = !!document.querySelector('section.fanfic-hat, section.chapter-info, ul.list-of-fanfic-parts');
+    if (hasText) return { state: 'chapter', ficId, partId };
+    if (!partId && hasHat) return { state: 'work', ficId, partId: null };
     return { state: 'unknown', ficId, partId };
 }
 
@@ -821,29 +808,18 @@ function detectPageState() {
 // both the card page scrape and the reader TOC's remote fetch path.
 function parseChapterList(partElements, currentPartId) {
     const list = [];
-
-    partElements.forEach((node, i) => {
+    partElements.forEach(node => {
         const link = node.querySelector('a.part-link');
-        const titleEl = node.querySelector('.part-title h3, h3');
-        const infoEl = node.querySelector('.part-info');
-
-        if (link && titleEl) {
-            const rawHref = link.getAttribute('href') || '';
-            const cleanHref = rawHref.split('#')[0];
-            const linkPartMatch = cleanHref.match(/\/readfic\/[^/?#]+\/([a-zA-Z0-9_\-]+)/);
-            const linkPartId = linkPartMatch ? linkPartMatch[1] : null;
-
-            list.push({
-                index: i + 1,
-                title: titleEl.textContent.trim(),
-                info: infoEl ? infoEl.textContent.replace(/\s+/g, ' ').trim() : '',
-                href: cleanHref.startsWith('http') ? cleanHref : `https://ficbook.net${cleanHref}`,
-                partId: linkPartId,
-                isCurrent: Boolean(currentPartId && linkPartId && currentPartId === linkPartId)
-            });
-        }
+        const title = node.querySelector('.part-title h3, h3');
+        if (!link || !title) return;
+        const href = absoluteUrl(link.getAttribute('href'), FicbookCore.documentUrl(node.ownerDocument));
+        const route = href && FicbookCore.readRoute(href);
+        if (!route) return;
+        const clean = new URL(href); clean.hash = '';
+        list.push({ index: list.length + 1, title: title.textContent.trim(),
+            info: node.querySelector('.part-info')?.textContent.replace(/\s+/g, ' ').trim() || '',
+            href: clean.href, partId: route.partId, isCurrent: Boolean(currentPartId && route.partId === currentPartId) });
     });
-
     return list;
 }
 
@@ -860,18 +836,14 @@ function scrapeChapterHeader(rootDoc) {
 }
 
 // Absolute URL for a possibly-relative ficbook href (covers, author links).
-function absoluteUrl(href) {
-    if (!href) return null;
-    const clean = href.split('#')[0];
-    if (!clean) return null;
-    return clean.startsWith('http') ? clean : `https://ficbook.net${clean}`;
+function absoluteUrl(href, base = window.location.href) {
+    return href ? FicbookCore.httpUrl(href, base) : null;
 }
 
 // Extract an absolute image URL from an <img> element (lazy-load aware).
 function imgSrc(img) {
     if (!img) return null;
-    const src = img.getAttribute('data-src') || img.getAttribute('src') || '';
-    return src ? absoluteUrl(src) : null;
+    return absoluteUrl(img.getAttribute('data-src') || img.getAttribute('src') || '', FicbookCore.documentUrl(img.ownerDocument));
 }
 
 // Extract the work's metadata from a ficbook work/index Document
@@ -880,6 +852,7 @@ function imgSrc(img) {
 // the renderer decides how to omit them.
 function extractWorkInfo(rootDoc) {
     const doc = rootDoc || document;
+    const absoluteUrl = href => href ? FicbookCore.httpUrl(href, FicbookCore.documentUrl(doc)) : null;
     const info = {
         title: null,
         coverUrl: null,
@@ -982,8 +955,8 @@ function extractWorkInfo(rootDoc) {
 
     const roleFromBadge = (badgeText) => {
         const t = (badgeText || '').toLowerCase();
-        if (t.includes('автор') || t.includes('author')) return 'Автор';
         if (t.includes('соавтор') || t.includes('coauthor')) return 'Соавтор';
+        if (t.includes('автор') || t.includes('author')) return 'Автор';
         if (t.includes('бета') || t.includes('beta')) return 'Бета';
         if (t.includes('гамма') || t.includes('gamma')) return 'Гамма';
         if (t.includes('перевод') || t.includes('translat')) return 'Переводчик';
@@ -1178,16 +1151,15 @@ function extractWorkInfo(rootDoc) {
         actionNodes.forEach((btn) => {
             const text = btn.textContent.trim();
             const lower = text.toLowerCase();
-            const digitMatch = text.match(/\d+/);
-            // null = no digit in text (icon-only button); 0 = button shows "0"
-            const num = digitMatch ? parseInt(digitMatch[0]) : null;
-            const hasIcon = (cls) => Boolean(btn.querySelector(`.${cls}, svg[class*="${cls}"], [class*="${cls}"]`));
+            const num = FicbookCore.parseCount(text);
+            const hasIcon = (cls) => Boolean([...btn.querySelectorAll('use')].some(use =>
+                (use.getAttribute('href') || use.getAttribute('xlink:href') || '').includes(cls)) || btn.querySelector(`.${cls}, svg[class*="${cls}"], [class*="${cls}"]`));
             const isCommentsLink = Boolean(btn.matches('a[href*="/comments"]'));
 
             if (text.includes('❤') || text.includes('♥') || hasIcon('ic_thumbs-up') || lower.includes('нравит')) {
                 info.stats.likes = num !== null ? num : (info.stats.likes ?? null);
                 if (btn.matches('button.jsVueComponent') && !info.likeNode) info.likeNode = btn;
-            } else if (text.includes('⏳') || hasIcon('ic_star-empty') || lower.includes('жду') || lower.includes('заклад')) {
+            } else if (text.includes('⏳') || hasIcon('ic_star') || lower.includes('жду') || lower.includes('заклад')) {
                 info.stats.followings = num !== null ? num : (info.stats.followings ?? null);
                 if (btn.matches('button.jsVueComponent') && !info.followNode) info.followNode = btn;
             } else if (text.includes('💬') || hasIcon('ic_comment') || isCommentsLink || lower.includes('отзыв')) {
@@ -1196,16 +1168,7 @@ function extractWorkInfo(rootDoc) {
                 info.stats.awards = num !== null ? num : (info.stats.awards ?? null);
             } else if (hasIcon('ic_checkbox-unchecked2') || hasIcon('ic_checkbox-checked2') || lower.includes('прочитано') || lower.includes('прочитал')) {
                 if (btn.matches('button.jsVueComponent') && !info.readNode) info.readNode = btn;
-            } else if (btn.matches('button.jsVueComponent') && num !== null) {
-                // Fallback by position: before Vue mounts icons, buttons are
-                // identified by order — first numeric jsVueComponent = like, second = followings
-                if (!info.likeNode) {
-                    info.stats.likes = num !== null ? num : (info.stats.likes ?? null);
-                    info.likeNode = btn;
-                } else if (!info.followNode) {
-                    info.stats.followings = num !== null ? num : (info.stats.followings ?? null);
-                    info.followNode = btn;
-                }
+
             }
         });
 
@@ -1213,13 +1176,7 @@ function extractWorkInfo(rootDoc) {
         const collectionLink = statsContainer.querySelector('a[href*="/collections/"]');
         if (collectionLink) {
             const countText = collectionLink.textContent.replace(/\s+/g, ' ').trim();
-            const countMatch = countText.match(/([\d\s]+)\+/);
-            if (countMatch) {
-                info.collections.count = parseInt(countMatch[1].replace(/\s/g, ''), 10);
-            } else {
-                const plain = countText.match(/\d+/);
-                info.collections.count = plain ? parseInt(plain[0], 10) : null;
-            }
+            info.collections.count = FicbookCore.parseCount(countText);
             info.collections.href = absoluteUrl(collectionLink.getAttribute('href') || '');
             // Full list page: /collections/{id}/list. The endpoint only
             // accepts the work's NUMERIC fanfic ID — a UUID here 404s the
@@ -1358,11 +1315,11 @@ function extractWorkInfo(rootDoc) {
 // Seed the shared chapter cache from the card page scrape so the reader
 // TOC gets the chapter list without a remote fetch.
 function seedChaptersCacheFromCard(ficId, chapters) {
-    if (!ficId || !Array.isArray(chapters) || chapters.length === 0) return;
-    chaptersCache.set(ficId, chapters);
-    try {
-        sessionStorage.setItem(STORAGE_KEYS.chaptersList(ficId), JSON.stringify(chapters));
-    } catch (_) {}
+    const items = validateChapterList(chapters, ficId);
+    if (!items.length) return;
+    const record = { version: 1, updatedAt: Date.now(), items };
+    chaptersCache.set(ficId, record);
+    FicbookCore.jsonWrite(FicbookCore.storage('sessionStorage'), STORAGE_KEYS.chaptersList(ficId), record);
 }
 
 // «Продолжить» target. Порядок приоритетов:
@@ -1439,7 +1396,7 @@ function readFurthestRead(ficId) {
         if (!raw) return null;
         const parsed = JSON.parse(raw);
         const pct = Number(parsed && parsed.pct);
-        if (!parsed || !parsed.partId || !isFinite(pct) || pct <= 0.05) return null;
+        if (!parsed || typeof parsed.partId !== 'string' || !parsed.partId || !Number.isFinite(pct) || pct <= 0.05 || pct > 1) return null;
         return { partId: parsed.partId, pct };
     } catch (_) {
         return null;
@@ -1507,21 +1464,14 @@ function findResumeRollback(ficId, chapters, currentPartId, currentPct) {
 // После ресета — выбирает лучший оставшийся furthest-read кандидат из
 // кэшированного списка глав: последняя по порядку глава с сохранённым pct > 5%.
 function findNextFurthestRead(ficId, excludePartId) {
-    try {
-        const raw = sessionStorage.getItem(STORAGE_KEYS.chaptersList(ficId));
-        if (!raw) return null;
-        const chapters = JSON.parse(raw);
-        if (!Array.isArray(chapters)) return null;
-
-        for (let i = chapters.length - 1; i >= 0; i--) {
-            const partId = chapters[i].partId || 'root';
-            if (partId === excludePartId) continue;
-            const pct = parseFloat(localStorage.getItem(STORAGE_KEYS.chapterPos(ficId, partId))) || 0;
-            if (pct > 0.05) {
-                return { partId, pct };
-            }
-        }
-    } catch (_) {}
+    const chapters = cachedChapters(ficId) || [];
+    for (let i = chapters.length - 1; i >= 0; i--) {
+        const partId = chapters[i].partId || 'root';
+        if (partId === excludePartId) continue;
+        let pct = 0;
+        try { pct = FicbookCore.clampPct(localStorage.getItem(STORAGE_KEYS.chapterPos(ficId, partId))); } catch (_) {}
+        if (pct > 0.05) return { partId, pct };
+    }
     return null;
 }
 
@@ -1535,6 +1485,7 @@ function clearChapterProgress(ficId, partId) {
 
     try {
         localStorage.removeItem(STORAGE_KEYS.chapterPos(ficId, targetPart));
+        localStorage.removeItem(STORAGE_KEYS.chapterAnchor(ficId, targetPart));
 
         const lastActive = localStorage.getItem(STORAGE_KEYS.lastActive(ficId));
         if (lastActive === targetPart) {
@@ -1551,6 +1502,12 @@ function clearChapterProgress(ficId, partId) {
             }
         }
     } catch (_) {}
+    if (isInitialized && activeMountedFicId === ficId && activeMountedPartId === targetPart) {
+        cancelPendingSave();
+        void positionTracker.restore(0, { waitForAssets: false }).then(() => {
+            if (activeMountedFicId === ficId && activeMountedPartId === targetPart) savePos(0);
+        }).catch(error => console.warn('[Ficbook] Progress reset failed', error.name));
+    }
 }
 
 // --- api/comments.js ---
@@ -1617,22 +1574,24 @@ function savePos() {
 
     const clamped = Math.min(Math.max(pct, 0), 1);
 
-    // Ключ считается лениво: при SPA-навигации (history.pushState)
-    // getFicParams() уже отдаёт новую главу, и позиция пишется туда, куда
-    // надо — поэтому ключ нельзя замыкать один раз при старте
-    const { ficId: curFicId, partId: curPartId } = getFicParams();
+    // History may already point at the destination while this DOM is still the outgoing chapter.
+    const curFicId = activeMountedFicId;
+    const curPartId = activeMountedPartId;
     if (!curFicId) return;
     const effectivePartId = curPartId || 'root';
+    positionTracker.record(clamped);
 
     try {
         localStorage.setItem(STORAGE_KEYS.chapterPos(curFicId, effectivePartId), clamped.toFixed(4));
         localStorage.setItem(STORAGE_KEYS.lastActive(curFicId), effectivePartId);
+        FicbookCore.recordReading({ ficId: curFicId, partId: effectivePartId,
+            partTitle: document.querySelector('.title-area h2')?.textContent });
         updateFurthestRead(curFicId, effectivePartId, clamped);
         // Баннер «Вернуться к чтению» больше не нужен когда пользователь
         // дочитал до furthest-точки (или дальше)
         if (resumeBannerEl) {
             const furthest = readFurthestRead(curFicId);
-            if (!furthest || clamped >= furthest.pct - 0.05) removeResumeBanner();
+            if (!furthest || (furthest.partId === effectivePartId && clamped >= furthest.pct - 0.05)) removeResumeBanner();
         }
     } catch (_) {}
 }
@@ -1646,9 +1605,13 @@ function cancelPendingSave() {
 
 // Запоминает текущую смонтированную главу/работу — savePos берёт их как
 // дефолтный таргет, а navigateToChapter вычисляет покидаемую главу
-function setActiveMountedPart(partId, ficId = null) {
+function setActiveMountedPart(partId, ficId = null, url = window.location.href) {
     activeMountedPartId = partId || 'root';
-    if (ficId) activeMountedFicId = ficId;
+    activeMountedFicId = ficId || getFicParams().ficId;
+    activeMountedUrl = url;
+    const workTitle = document.querySelector('section.chapter-info h1, section.fanfic-hat h1')?.textContent;
+    if (workTitle) FicbookCore.rememberWork({ ficId: activeMountedFicId, title: workTitle });
+    positionTracker.bind(activeMountedFicId, activeMountedPartId, document.querySelector('#content'));
 }
 
 // Отмечает последнюю ОТКРЫТУЮ главу (в отличие от furthest-read — последней
@@ -1668,23 +1631,27 @@ function markActiveChapter(ficId, partId) {
 function updateFurthestRead(ficId, partId, pct) {
     if (!ficId) return;
     const targetPart = partId || 'root';
-    try {
-        const raw = localStorage.getItem(STORAGE_KEYS.furthestRead(ficId));
-        const stored = raw ? JSON.parse(raw) : null;
-
-        if (stored && stored.partId === targetPart) {
-            if (pct > (Number(stored.pct) || 0)) {
-                localStorage.setItem(STORAGE_KEYS.furthestRead(ficId), JSON.stringify({ partId: targetPart, pct }));
-            }
-        } else if (pct > 0.05) {
-            localStorage.setItem(STORAGE_KEYS.furthestRead(ficId), JSON.stringify({ partId: targetPart, pct }));
+    const value = FicbookCore.clampPct(pct);
+    const stored = readFurthestRead(ficId);
+    if (stored?.partId === targetPart) {
+        if (value <= stored.pct) return;
+    } else {
+        if (value <= 0.05) return;
+        if (stored) {
+            const chapters = cachedChapters(ficId);
+            const oldIndex = chapters?.findIndex(ch => (ch.partId || 'root') === stored.partId) ?? -1;
+            const newIndex = chapters?.findIndex(ch => (ch.partId || 'root') === targetPart) ?? -1;
+            // If order is unknown, keep the existing anchor until a validated list is available.
+            if (oldIndex < 0 || newIndex < 0 || newIndex <= oldIndex) return;
         }
-    } catch (_) {}
+    }
+    FicbookCore.jsonWrite(FicbookCore.storage('localStorage'), STORAGE_KEYS.furthestRead(ficId), { partId: targetPart, pct: value });
 }
 
 function onScrollThrottle() {
-    cancelPendingSave();
-    scrollThrottleTimer = setTimeout(savePos, 100);
+    if (!isRestoringPosition && !isSpaNavigating) positionTracker.onScroll();
+    if (scrollThrottleTimer) return;
+    scrollThrottleTimer = setTimeout(() => { scrollThrottleTimer = null; savePos(); }, 100);
 }
 
 function setupScrollPositionTracking() {
@@ -1702,15 +1669,26 @@ function setupScrollPositionTracking() {
         if (document.visibilityState === 'hidden') {
             savePos();
         } else {
-            // После разблокировки экрана GeckoView может восстановить DOM но убить
-            // JS-процесс — тогда listeners на кнопках мертвы. Проверяем по FAB:
-            // если наш DOM есть но FAB не найден или не имеет слушателей — reload.
+            // Check the actual reader marker; a healthy return must not reload the document.
             if (isInitialized && !document.getElementById('m3-fab')) {
                 location.reload();
+            } else if (isInitialized) {
+                recalculateMetrics();
             }
         }
     });
-    window.addEventListener('pagehide', savePos);
+    window.addEventListener('pagehide', () => {
+        savePos(); navigationGeneration++; navigationAbort?.abort(); positionTracker.cancel();
+        isNavigating = false; isSpaNavigating = false;
+        const wrapper = document.getElementById('clean-reader-container');
+        if (wrapper) wrapper.style.opacity = '1';
+    });
+    window.addEventListener('pageshow', event => {
+        if (!event.persisted) return;
+        if (window.location.href !== activeMountedUrl) {
+            void navigateToChapter(window.location.href, { pushHistory: false, restorePosition: true });
+        } else recalculateMetrics();
+    });
 }
 
 // Перепривязка слушателя скролла #content при SPA-смене главы: старый узел
@@ -1728,167 +1706,15 @@ function rebindContentScrollListener(newContent) {
 }
 
 async function restoreScrollPosition(storageKey) {
-    let rawVal = null;
-    try {
-        rawVal = localStorage.getItem(storageKey);
-    } catch (_) {}
-
-    if (!rawVal) return;
-
-    const savedPct = parseFloat(rawVal);
-    if (isNaN(savedPct) || !isFinite(savedPct) || savedPct <= MIN_SCROLL_PCT) return;
-
-    isRestoringPosition = true;
-
-    const targetContent = document.querySelector('#content');
-
-    const applyScroll = () => {
-        requestAnimationFrame(() => {
-            const content = document.querySelector('#content');
-            if (content !== targetContent) { isRestoringPosition = false; return; }
-            const isPaged = settings.get('readingMode') === 'paged';
-
-            if (isPaged && content) {
-                // Snap columns to integers first, otherwise scrollWidth is
-                // measured against a fractional column grid
-                if (typeof snapPagedColumns === 'function') {
-                    snapPagedColumns(content);
-                }
-
-                const scrollable = content.scrollWidth - content.clientWidth;
-                if (scrollable > 0) {
-                    content.scrollLeft = scrollable * savedPct;
-                }
-                const { totalPages, curPage, pageWidth } = getPaginationMetrics(content);
-                if (pageWidth > 0) {
-                    content.scrollLeft = (curPage - 1) * pageWidth;
-                    currentPagedIndex = curPage;
-                }
-            } else {
-                const scrollable = document.documentElement.scrollHeight - window.innerHeight;
-                if (scrollable > 0) {
-                    window.scrollTo(0, scrollable * savedPct);
-                }
-            }
-            recalculateMetrics();
-            // Короткий буфер: trailing scroll-события от layout-сдвига не должны
-            // запустить savePos, пока позиция ещё устаканивается
-            setTimeout(() => { isRestoringPosition = false; }, 120);
-        });
-    };
-
-    // Ждём прогрузки картинок перед замером scrollHeight — иначе на главах с
-    // изображениями восстановленное смещение «недотягивает» (ограничено 600ms)
-    const checkReadyAndApply = () => {
-        const content = document.querySelector('#content');
-        const images = content ? [...content.querySelectorAll('img')] : [];
-        const pendingImages = images.filter((img) => !img.complete);
-
-        if (pendingImages.length > 0) {
-            const imgPromises = pendingImages.map((img) => new Promise((res) => {
-                img.addEventListener('load', res, { once: true });
-                img.addEventListener('error', res, { once: true });
-            }));
-            Promise.race([
-                Promise.all(imgPromises),
-                new Promise((res) => setTimeout(res, 600))
-            ]).then(applyScroll);
-        } else {
-            applyScroll();
-        }
-    };
-
-    // Web font selected: wait for its layout reflow before measuring the
-    // scroll offset. System font: no font fetch in flight, skip the wait.
-    const fontFamily = settings.get('fontFamily');
-    const firstFamily = fontFamily ? fontFamily.split(',')[0].trim().replace(/^["']|["']$/g, '') : '';
-    if (document.fonts && firstFamily && WEB_FONT_URLS[firstFamily]) {
-        try {
-            await Promise.race([document.fonts.ready, new Promise(r => setTimeout(r, 3000))]);
-            // Завершение браузерного reflow шрифтов перед расчетом смещения
-            await new Promise((resolve) => setTimeout(resolve, 60));
-        } catch (_) {}
-    }
-
-    checkReadyAndApply();
+    let raw = null;
+    try { raw = localStorage.getItem(storageKey); } catch (_) {}
+    await positionTracker.restore(FicbookCore.clampPct(raw), { useSavedAnchor: true });
 }
 
 // Восстанавливает переданный pct напрямую (resume-тап с карточки проносит
 // pct через sessionStorage, минуя localStorage, чтобы устаревший chapterPos
 // не перебил намерение). Аналог restoreScrollPosition, но источник pct — аргумент.
-function restoreScrollToPct(pct) {
-    const clamped = Math.min(Math.max(Number(pct) || 0, 0), 1);
-    isRestoringPosition = true;
-
-    return new Promise((resolve) => {
-        const finish = () => {
-            setTimeout(() => { isRestoringPosition = false; }, 120);
-            resolve();
-        };
-
-        const targetContent = document.querySelector('#content');
-
-        const applyScroll = () => {
-            requestAnimationFrame(() => {
-                const content = document.querySelector('#content');
-                if (content !== targetContent) { isRestoringPosition = false; finish(); return; }
-                const isPaged = settings.get('readingMode') === 'paged';
-
-                if (isPaged && content) {
-                    if (typeof snapPagedColumns === 'function') {
-                        snapPagedColumns(content);
-                    }
-                    const scrollable = content.scrollWidth - content.clientWidth;
-                    if (scrollable > 0) {
-                        content.scrollLeft = scrollable * clamped;
-                    }
-                    const { totalPages, curPage, pageWidth } = getPaginationMetrics(content);
-                    if (pageWidth > 0) {
-                        content.scrollLeft = (curPage - 1) * pageWidth;
-                        currentPagedIndex = curPage;
-                    }
-                } else {
-                    const scrollable = document.documentElement.scrollHeight - window.innerHeight;
-                    if (scrollable > 0) {
-                        window.scrollTo(0, scrollable * clamped);
-                    }
-                }
-                recalculateMetrics();
-                finish();
-            });
-        };
-
-        const checkReadyAndApply = () => {
-            const content = document.querySelector('#content');
-            const images = content ? [...content.querySelectorAll('img')] : [];
-            const pendingImages = images.filter((img) => !img.complete);
-
-            if (pendingImages.length > 0) {
-                const imgPromises = pendingImages.map((img) => new Promise((res) => {
-                    img.addEventListener('load', res, { once: true });
-                    img.addEventListener('error', res, { once: true });
-                }));
-                Promise.race([
-                    Promise.all(imgPromises),
-                    new Promise((res) => setTimeout(res, 600))
-                ]).then(applyScroll);
-            } else {
-                applyScroll();
-            }
-        };
-
-        const fontFamily = settings.get('fontFamily');
-        const firstFamily = fontFamily ? fontFamily.split(',')[0].trim().replace(/^["']|["']$/g, '') : '';
-        if (document.fonts && firstFamily && WEB_FONT_URLS[firstFamily]) {
-            document.fonts.ready
-                .then(() => new Promise((r) => setTimeout(r, 60)))
-                .then(checkReadyAndApply)
-                .catch(checkReadyAndApply);
-        } else {
-            checkReadyAndApply();
-        }
-    });
-}
+async function restoreScrollToPct(pct) { await positionTracker.restore(pct, { useSavedAnchor: true }); }
 
 // --- engine/reading-mode.js ---
 // Snap the paged column grid to whole CSS pixels.
@@ -1974,67 +1800,25 @@ function turnPage(delta, isSmooth = false) {
 
 // Handles for pending async recalculation — cancelled if mode switches again
 // before they fire, so stale callbacks never move headerCard to the wrong place.
-let _applyModeRafId = null;
-let _applyModeTimerId = null;
 
-function applyReadingMode(mode) {
-    // Cancel any outstanding callbacks from a previous (now-superseded) call so
-    // rapid paged↔scroll toggling doesn't accumulate stale rAF/setTimeout tasks
-    // that each try to move headerCard based on their own captured `mode`.
-    if (_applyModeRafId !== null) {
-        cancelAnimationFrame(_applyModeRafId);
-        _applyModeRafId = null;
-    }
-    if (_applyModeTimerId !== null) {
-        clearTimeout(_applyModeTimerId);
-        _applyModeTimerId = null;
-    }
 
-    const isPaged = mode === 'paged';
-    document.body.classList.toggle('is-paged-mode', isPaged);
 
-    const headerCard = document.querySelector('.m3-card');
-    const textContent = document.querySelector('#content');
-    const readerWrapper = document.querySelector('#clean-reader-container');
-
-    // Перемещение шапки в начало колонок при постраничном режиме
-    if (headerCard && textContent && readerWrapper) {
-        if (isPaged) {
-            textContent.prepend(headerCard);
-        } else {
-            readerWrapper.insertBefore(headerCard, textContent);
+function applyReadingMode(mode, { preservePosition = true } = {}) {
+    return positionTracker.reflow(() => {
+        const paged = mode === 'paged';
+        document.body.classList.toggle('is-paged-mode', paged);
+        if (!paged) setTextSelectionMode(false);
+        const header = document.querySelector('.m3-card');
+        const content = document.querySelector('#content');
+        const wrapper = document.querySelector('#clean-reader-container');
+        if (!content || !wrapper) return;
+        if (header) {
+            if (paged) content.prepend(header);
+            else wrapper.insertBefore(header, content);
         }
-    }
-
-    if (isPaged) {
-        window.scrollTo(0, 0);
-        if (textContent) {
-            textContent.scrollLeft = 0;
-        }
-        snapPagedColumns(textContent);
-        currentPagedIndex = 1;
-    } else {
-        // Remove the pinned integer width so scroll mode reflows freely
-        if (textContent) {
-            textContent.style.removeProperty('width');
-            textContent.style.removeProperty('column-width');
-            textContent.scrollLeft = 0;
-        }
-    }
-
-    _applyModeRafId = requestAnimationFrame(() => {
-        _applyModeRafId = null;
-        recalculateMetrics();
-        // Paged mode: column layout may not have settled yet after the rAF;
-        // a second pass after 60ms re-snaps the metrics once columns are stable.
-        // Scroll mode: single pass is sufficient.
-        if (isPaged) {
-            _applyModeTimerId = setTimeout(() => {
-                _applyModeTimerId = null;
-                recalculateMetrics();
-            }, 60);
-        }
-    });
+        if (paged) snapPagedColumns(content);
+        else { content.style.removeProperty('width'); content.style.removeProperty('column-width'); content.scrollLeft = 0; }
+    }, { preserve: preservePosition });
 }
 
 // --- ui/gestures.js ---
@@ -2103,6 +1887,7 @@ let footnoteScrimEl = null;
 function setFootnoteOpen(isOpen) {
     if (footnoteDialogEl) footnoteDialogEl.classList.toggle('open', isOpen);
     if (footnoteScrimEl) footnoteScrimEl.classList.toggle('open', isOpen);
+    if (isOpen) FicbookCore.focusModal(footnoteDialogEl); else FicbookCore.restoreModalFocus(footnoteDialogEl);
 }
 
 // Публичный close идёт через менеджер оверлеев (валидация стека)
@@ -2160,10 +1945,8 @@ function showFootnote(title, content) {
     // OverlayManager.close('footnote'): id вынут из стека, а isOpen()=false
     // (класс ещё не добавлен), поэтому api.close() не сработает; после rAF
     // класс open появится и сноска застрянет.
-    requestAnimationFrame(() => {
-        OverlayManager.markOpen('footnote');
-        setFootnoteOpen(true);
-    });
+    OverlayManager.markOpen('footnote');
+    setFootnoteOpen(true);
 }
 
 // root: живой документ при начальной загрузке, распарсенный документ —
@@ -2288,12 +2071,12 @@ let paletteDialogEl = null;
 
 function dismissPaletteDialog() {
     if (!paletteDialogEl) return;
-    paletteDialogEl.classList.remove('is-open');
+    const closing = paletteDialogEl;
+    closing.classList.remove('is-open');
+    FicbookCore.restoreModalFocus(closing);
     setTimeout(() => {
-        if (paletteDialogEl) {
-            paletteDialogEl.remove();
-            paletteDialogEl = null;
-        }
+        closing.remove();
+        if (paletteDialogEl === closing) paletteDialogEl = null;
     }, 200);
 }
 
@@ -2453,9 +2236,9 @@ function buildPaletteDialog() {
     }, [dialogContent]);
 
     document.body.appendChild(paletteDialogEl);
-    requestAnimationFrame(() => {
-        paletteDialogEl.classList.add('is-open');
-    });
+    paletteDialogEl.getBoundingClientRect();
+    paletteDialogEl.classList.add('is-open');
+    FicbookCore.focusModal(paletteDialogEl);
 }
 
 // --- ui/scrubber.js ---
@@ -2514,6 +2297,7 @@ function buildTextScrubber() {
         cachedScrubberMetrics = null;
         bubble.classList.remove('visible');
         document.body.classList.remove('is-scrubbing');
+        savePos();
     };
 
     rangeInput.addEventListener('pointerdown', startDrag);
@@ -2739,6 +2523,7 @@ let tocSheetEl = null;
 let tocScrimEl = null;
 
 function setTocSheetOpen(isOpen) {
+    if (!isOpen) tocLoadGeneration++;
     if (tocSheetEl) {
         tocSheetEl.classList.toggle('open', isOpen);
         // Secondary guard: a swipe that left an inline translateY would
@@ -2747,6 +2532,7 @@ function setTocSheetOpen(isOpen) {
         if (!isOpen) tocSheetEl.style.transform = '';
     }
     if (tocScrimEl) tocScrimEl.classList.toggle('open', isOpen);
+    if (isOpen) FicbookCore.focusModal(tocSheetEl); else FicbookCore.restoreModalFocus(tocSheetEl);
 
     // When closing, remove the TOC scroll handler so it doesn't linger on
     // listWrapper if the user later SPA-navigates to a work with fewer chapters
@@ -2887,7 +2673,10 @@ function ensureTocSheet() {
 
     tocSheetEl = el('div', {
         className: 'm3-bottom-sheet m3-toc-sheet'
-    }, [dragHandle, listWrapper]);
+    }, [dragHandle, el('button', {
+        className: 'm3-standard-btn', attrs: { type: 'button', 'aria-label': 'Обновить список глав' }, text: 'Обновить список глав',
+        events: { click: () => { void openTocSheet({ forceRefresh: true }); } }
+    }), listWrapper]);
 
     bindSwipeToDismiss(tocSheetEl, closeTocSheet);
 
@@ -2895,8 +2684,9 @@ function ensureTocSheet() {
     document.body.appendChild(tocSheetEl);
 }
 
-async function openTocSheet() {
+async function openTocSheet({ forceRefresh = false } = {}) {
     ensureTocSheet();
+    const token = ++tocLoadGeneration;
 
     const listWrapper = tocSheetEl.querySelector('.m3-chapters-list-wrapper');
     const existingDock = tocSheetEl.querySelector('.m3-toc-slider-dock');
@@ -2906,21 +2696,21 @@ async function openTocSheet() {
         el('div', { className: 'm3-toc-message', text: 'Загрузка списка глав...' })
     );
 
-    requestAnimationFrame(() => {
-        setTocSheetOpen(true);
-    });
+    setTocSheetOpen(true);
 
     const { ficId } = getFicParams();
     let chapters = [];
 
     try {
-        chapters = await fetchChaptersList(ficId);
+        chapters = await fetchChaptersList(ficId, { forceRefresh });
     } catch (e) {
+        if (token !== tocLoadGeneration || !tocSheetEl.classList.contains('open')) return;
         listWrapper.replaceChildren(
             el('div', { className: 'm3-toc-message', text: 'Не удалось загрузить список глав.' })
         );
         return;
     }
+    if (token !== tocLoadGeneration || ficId !== getFicParams().ficId || !tocSheetEl.classList.contains('open')) return;
 
     if (!chapters || chapters.length === 0) {
         listWrapper.replaceChildren(
@@ -3090,6 +2880,7 @@ function showSettingsSheet() {
     settingsSheetEl.style.transform = '';
     document.body.style.overflow = 'hidden';
     recalculateMetrics();
+    FicbookCore.focusModal(settingsSheetEl);
 }
 
 function hideSettingsSheet() {
@@ -3105,6 +2896,7 @@ function hideSettingsSheet() {
     settingsScrimEl.classList.remove('open');
     settingsSheetEl.classList.remove('open');
     settingsSheetEl.style.transform = '';
+    FicbookCore.restoreModalFocus(settingsSheetEl);
     if (settings.get('readingMode') !== 'paged') {
         document.body.style.overflow = '';
     }
@@ -3330,7 +3122,6 @@ function buildAutoGridToolbar() {
 
     const modePicker = buildSplitSelect(READING_MODES, settings.get('readingMode'), 'Режим чтения', (val) => {
         settings.set('readingMode', val);
-        applyReadingMode(val);
         // Кнопка «Зоны и жесты» активна только в постраничном режиме
         syncTapZonesState(val);
     });
@@ -3373,6 +3164,10 @@ function buildAutoGridToolbar() {
         el('div', { className: 'm3-grid-item' }, [hyphensBtn]),
         el('div', { className: 'm3-grid-item' }, [modePicker]),
         el('div', { className: 'm3-grid-item' }, [tapZonesBtn]),
+        el('div', { className: 'm3-grid-item' }, [el('button', {
+            className: 'm3-standard-btn', attrs: { type: 'button', 'aria-label': 'Выделить текст' },
+            text: 'Выделить текст', events: { click: () => { closeSettingsSheet(); setTextSelectionMode(true); } }
+        })]),
         el('div', { className: 'm3-grid-item full-width' }, [paletteBtn])
     ]);
 }
@@ -3439,6 +3234,7 @@ function dismissTapZonesDialog() {
     // tapZonesDialogEl уже указывает на новый — его удалять нельзя
     const elToRemove = tapZonesDialogEl;
     elToRemove.classList.remove('is-open');
+    FicbookCore.restoreModalFocus(elToRemove);
     setTimeout(() => {
         elToRemove.remove();
         if (tapZonesDialogEl === elToRemove) {
@@ -3524,11 +3320,14 @@ function buildTapZonesDialog() {
             events: {
                 click: () => {
                     selectedTapZone = item.id;
-                    cardElements.forEach((c) => c.classList.remove('is-selected'));
+                    cardElements.forEach((c) => { c.classList.remove('is-selected'); c.setAttribute('aria-pressed', 'false'); });
                     card.classList.add('is-selected');
+                    card.setAttribute('aria-pressed', 'true');
                 }
             }
         }, [schematicBox, cardTitle]);
+        card.setAttribute('aria-pressed', String(item.id === selectedTapZone));
+        card.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); card.click(); } });
 
         return card;
     });
@@ -3616,9 +3415,9 @@ function buildTapZonesDialog() {
     }, [dialogContent]);
 
     document.body.appendChild(tapZonesDialogEl);
-    requestAnimationFrame(() => {
-        tapZonesDialogEl.classList.add('is-open');
-    });
+    tapZonesDialogEl.getBoundingClientRect();
+    tapZonesDialogEl.classList.add('is-open');
+    FicbookCore.focusModal(tapZonesDialogEl);
 }
 
 // --- ui/paged-zones.js ---
@@ -3669,7 +3468,7 @@ function initPagedZones() {
 
     pagedZonesEl.addEventListener('touchstart', (e) => {
         if (settings.get('readingMode') !== 'paged' || e.touches.length !== 1) return;
-        if (OverlayManager.hasActive()) return;
+        if (OverlayManager.hasActive() || document.body.classList.contains('is-text-selection-mode')) return;
         const touch = e.touches[0];
         touchStartX = touch.clientX;
         touchStartY = touch.clientY;
@@ -3679,7 +3478,7 @@ function initPagedZones() {
 
     pagedZonesEl.addEventListener('touchmove', (e) => {
         if (settings.get('readingMode') !== 'paged' || e.touches.length !== 1) return;
-        if (OverlayManager.hasActive()) return;
+        if (OverlayManager.hasActive() || document.body.classList.contains('is-text-selection-mode')) return;
         // Не перехватываем движения из edge-зон — они принадлежат pull-navigate
         const edgeThreshold = Number(settings.get('chapterSwipeEdge')) || 28;
         const isFromEdge = touchStartX <= edgeThreshold || touchStartX >= window.innerWidth - edgeThreshold;
@@ -3693,7 +3492,7 @@ function initPagedZones() {
 
     pagedZonesEl.addEventListener('touchend', (e) => {
         if (settings.get('readingMode') !== 'paged' || !isSwipeGesture) return;
-        if (OverlayManager.hasActive()) return;
+        if (OverlayManager.hasActive() || document.body.classList.contains('is-text-selection-mode')) return;
         const edgeThreshold = Number(settings.get('chapterSwipeEdge')) || 28;
         const isFromEdge = touchStartX <= edgeThreshold || touchStartX >= window.innerWidth - edgeThreshold;
         if (isFromEdge) { isSwipeGesture = false; return; }
@@ -3726,7 +3525,7 @@ function initPagedZones() {
         }
 
         // Игнорируем клик при открытых модальных окнах и шторках
-        if (OverlayManager.hasActive()) {
+        if (OverlayManager.hasActive() || document.body.classList.contains('is-text-selection-mode')) {
             return;
         }
 
@@ -3890,7 +3689,7 @@ function initPullNavigate() {
     window.addEventListener('touchstart', (e) => {
         if (e.touches.length !== 1) return;
 
-        if (OverlayManager.hasActive()) return;
+        if (OverlayManager.hasActive() || document.body.classList.contains('is-text-selection-mode')) return;
 
         const touch = e.touches[0];
         startX = touch.clientX;
@@ -3905,7 +3704,7 @@ function initPullNavigate() {
         // A sheet is open: a gesture that started on the sheet (or leaked
         // through its own stopPropagation) must not move chapters or show
         // the pull indicator.
-        if (OverlayManager.hasActive()) {
+        if (OverlayManager.hasActive() || document.body.classList.contains('is-text-selection-mode')) {
             if (isPulling) resetIndicator();
             return;
         }
@@ -3948,11 +3747,11 @@ function initPullNavigate() {
                 isPulling = true;
                 activeDirection = 'settings';
                 updateSettingsIndicator(Math.abs(diffY));
-            } else if (isAtFirst && diffX > 20 && Math.abs(diffY) < 40 && links.prev) {
+            } else if (isAtFirst && startX <= settings.get('chapterSwipeEdge') && diffX > 20 && Math.abs(diffY) < 40 && links.prev) {
                 isPulling = true;
                 activeDirection = 'left';
                 updateIndicator('left', diffX, links.prev);
-            } else if (isAtLast && diffX < -20 && Math.abs(diffY) < 40 && links.next) {
+            } else if (isAtLast && startX >= innerWidth - settings.get('chapterSwipeEdge') && diffX < -20 && Math.abs(diffY) < 40 && links.next) {
                 isPulling = true;
                 activeDirection = 'right';
                 updateIndicator('right', Math.abs(diffX), links.next);
@@ -3967,7 +3766,7 @@ function initPullNavigate() {
 
         // The gesture may have begun before the sheet opened; don't fire a
         // chapter navigation out from under an open overlay.
-        if (OverlayManager.hasActive()) {
+        if (OverlayManager.hasActive() || document.body.classList.contains('is-text-selection-mode')) {
             resetIndicator();
             return;
         }
@@ -4038,7 +3837,7 @@ const CHAPTER_FETCH_TIMEOUT_MS = 30000;
 // popstate is queued here and replayed in order once the current fetch ends.
 // Using an array so rapid Back×3 during a slow fetch queues all three chapters
 // instead of only keeping the last one.
-let pendingPopstate = [];
+
 // How many pushState entries we've added to the browser history during this
 // reader session. Used by exitBtn to skip back over all reader pages in one
 // go instead of stepping through each chapter one by one. Each pushState
@@ -4047,174 +3846,67 @@ let pendingPopstate = [];
 let spaHistoryDepth = 0;
 
 async function navigateToChapter(targetHref, { pushHistory = true, restorePosition = false, restorePct = null } = {}) {
-    if (!targetHref) return;
-
-    // Любой переход гасит незавершённый throttled-save и resume-баннер:
-    // баннер описывает контекст, которого после перехода уже нет
-    if (typeof cancelPendingSave === 'function') cancelPendingSave();
-    if (typeof removeResumeBanner === 'function') removeResumeBanner();
-
-    if (isNavigating) {
-        // Only popstate navigations (pushHistory === false) are queued;
-        // explicit user taps while loading are dropped as before.
-        if (!pushHistory) {
-            pendingPopstate.push({ href: targetHref, restorePosition, restorePct });
-        }
-        return;
+    const href = absoluteUrl(targetHref);
+    if (!href) return;
+    const target = FicbookCore.readRoute(href);
+    const wrapper = document.querySelector('#clean-reader-container');
+    if (!target || !wrapper || new URL(href).origin !== window.location.origin) {
+        navigateFull(href, { fresh: !restorePosition, pct: restorePct }); return;
     }
-
-    const readerWrapper = document.querySelector('#clean-reader-container');
-    // Ридер не смонтирован (например, карточка книги) — обычный переход
-    if (!readerWrapper) {
-        window.location.href = targetHref;
-        return;
+    const token = ++navigationGeneration;
+    navigationAbort?.abort();
+    navigationAbort = new AbortController();
+    const controller = navigationAbort;
+    cancelPendingSave(); removeResumeBanner();
+    while (OverlayManager.closeTop()) {}
+    savePos();
+    positionTracker.cancel();
+    isNavigating = true; isSpaNavigating = true;
+    wrapper.style.opacity = '0.3';
+    let leaving = false;
+    let pct = restorePct === null ? null : FicbookCore.clampPct(restorePct);
+    if (pct === null && restorePosition) {
+        try { pct = FicbookCore.clampPct(localStorage.getItem(STORAGE_KEYS.chapterPos(target.ficId, target.partId))); } catch (_) { pct = 0; }
     }
-
-    isNavigating = true;
-
-    // Закрываем все открытые оверлеи перед переходом: если шторка или скрим
-    // зависли в открытом состоянии (touch-action:none на scrim), скролл на
-    // новой главе был бы заблокирован навсегда.
-    { let s = 10; while (OverlayManager.hasActive() && s-- > 0) { if (!OverlayManager.closeTop()) break; } }
-
-    // Сохраняем позицию покидаемой главы: при полной перезагрузке это делал
-    // обработчик pagehide, при SPA-переходе он не сработает
-    if (typeof savePos === 'function') savePos();
-
-    isSpaNavigating = true;
-
-    // Немедленный визуальный отклик: приглушаем контент, пока идёт загрузка.
-    // transition: opacity 0.2s уже задана в 02-base.css
-    readerWrapper.style.opacity = '0.3';
-
-    const fetchAbort = new AbortController();
-    const fetchTimeout = setTimeout(() => fetchAbort.abort(), CHAPTER_FETCH_TIMEOUT_MS);
     try {
-        const response = await fetch(targetHref, { signal: fetchAbort.signal });
-        clearTimeout(fetchTimeout);
-        if (!response.ok) throw new Error(`Ошибка загрузки: HTTP ${response.status}`);
-
-        const html = await response.text();
-        const doc = sharedDomParser.parseFromString(html, 'text/html');
-
-        // 1. Сноски из распарсенного документа: сбор в footnotesMap и удаление
-        // контейнеров из doc — до извлечения #content, иначе они попадут в
-        // смонтированный DOM
-        // Также закрываем любые оверлеи, что могли открыться пока шёл fetch
-        // (например, showFootnote rAF может сработать во время await выше).
-        { let s = 10; while (OverlayManager.hasActive() && s-- > 0) { if (!OverlayManager.closeTop()) break; } }
-        collectFootnotesFromPage(doc);
-
-        // 2. Новый #content. Если его нет — это не глава (карточка, 404,
-        // Cloudflare-челлендж) — отдаём fallback на полную перезагрузку
-        const newContent = doc.querySelector('#content');
-        if (!newContent) throw new Error('В загруженном документе нет #content');
-
-        // 3. Вычистка рекламы/промо/iframe — тем же селектором, что при
-        // начальной загрузке в main.js
-        newContent.querySelectorAll(AD_CLEANUP_SELECTOR)
-            .forEach((node) => node.remove());
-
-        // 4. Шапка главы обновляется на месте. В paged-режиме она лежит
-        // внутри #content, поэтому выносим её обёртку до swap — иначе
-        // replaceChild её уничтожит
-        const oldContent = readerWrapper.querySelector('#content');
-        const headerCard = updateChapterHeader(readerWrapper, doc);
-        if (oldContent && oldContent.contains(headerCard)) {
-            readerWrapper.insertBefore(headerCard, oldContent);
+        const result = await FicbookCore.fetchHtml(href, { signal: controller.signal, timeoutMs: CHAPTER_FETCH_TIMEOUT_MS });
+        if (token !== navigationGeneration) return;
+        const canonical = FicbookCore.readRoute(result.url);
+        const newContent = result.doc.querySelector('div#content.js-part-text');
+        if (!newContent || !canonical || canonical.ficId !== target.ficId || canonical.partId !== target.partId) {
+            leaving = true; navigateFull(result.url, { fresh: pct === null, pct }); return;
         }
-
-        // 5. pushState ДО чтения позиции: после него getFicParams() отдаёт
-        // новую главу, и ключ сохранения позиции считается для неё
-        if (pushHistory) {
-            spaHistoryDepth++;
-            history.pushState({ spaDepth: spaHistoryDepth }, '', targetHref);
-        }
-
-        const { ficId, partId } = getFicParams();
-        const posKey = ficId ? STORAGE_KEYS.chapterPos(ficId, partId) : null;
-
-        // Фиксируем новую смонтированную главу: savePos берёт её как таргет,
-        // lastActive обновляется на открытую главу
-        if (typeof setActiveMountedPart === 'function') setActiveMountedPart(partId, ficId);
-        if (typeof markActiveChapter === 'function') markActiveChapter(ficId, partId);
-
-        // 6. Явная навигация стартует сверху; позицию не удаляем — пользователь
-        // мог там уже читать, и стирать его прогресс нельзя. Первый скролл
-        // перепишет значение. popstate восстанавливает сохранённую позицию.
-
-        // 7. Swap содержимого
-        if (oldContent) {
-            readerWrapper.replaceChild(newContent, oldContent);
-        } else {
-            readerWrapper.appendChild(newContent);
-        }
-
-        // 8. Перепривязка подсистем к новому узлу
+        collectFootnotesFromPage(result.doc);
+        newContent.querySelectorAll(AD_CLEANUP_SELECTOR).forEach(node => node.remove());
+        while (OverlayManager.closeTop()) {}
+        const oldContent = wrapper.querySelector('#content');
+        const oldHeader = wrapper.querySelector('.m3-card');
+        if (oldContent && oldHeader && oldContent.contains(oldHeader)) wrapper.insertBefore(oldHeader, oldContent);
+        updateChapterHeader(wrapper, result.doc);
+        if (pushHistory) { spaHistoryDepth++; history.pushState({ spaDepth: spaHistoryDepth }, '', href); }
+        if (oldContent) wrapper.replaceChild(newContent, oldContent); else wrapper.appendChild(newContent);
         setupFootnoteInterception(newContent);
-        if (typeof rebindContentScrollListener === 'function') {
-            rebindContentScrollListener(newContent);
+        rebindContentScrollListener(newContent);
+        setActiveMountedPart(target.partId, target.ficId, href);
+        markActiveChapter(target.ficId, target.partId);
+        rebindResizeObserver(newContent);
+        const navContainer = result.doc.querySelector('.navigation-to-fanfic-parts-container');
+        refreshNavLinks(navContainer);
+        mainNavContainerRef = navContainer;
+        const parts = result.doc.querySelectorAll('.list-of-fanfic-parts li.part');
+        if (parts.length) seedChaptersCacheFromCard(target.ficId, parseChapterList(parts, target.partId));
+        await applyReadingMode(settings.get('readingMode'), { preservePosition: false });
+        await restoreScrollToPct(pct ?? 0);
+    } catch (error) {
+        if (token !== navigationGeneration || controller.signal.aborted) return;
+        console.warn('[Ficbook] Chapter load failed; using normal navigation', error.name || 'Error');
+        leaving = true; navigateFull(href, { fresh: pct === null, pct });
+    } finally {
+        if (token === navigationGeneration && !leaving) {
+            isNavigating = false; isSpaNavigating = false; navigationAbort = null;
+            wrapper.style.opacity = '1';
+            maybeShowResumeBanner();
         }
-        if (typeof rebindResizeObserver === 'function') {
-            rebindResizeObserver(newContent);
-        }
-
-        // Обновление prev/next: refreshNavLinks патчит уже построенную
-        // шторку, mainNavContainerRef — для ещё не построенной (отложенная
-        // сборка через runDeferredInit)
-        const navContainer = doc.querySelector('.navigation-to-fanfic-parts-container');
-        if (navContainer) {
-            if (typeof refreshNavLinks === 'function') refreshNavLinks(navContainer);
-            if (typeof mainNavContainerRef !== 'undefined') mainNavContainerRef = navContainer;
-        }
-
-        // 9. Применение режима: snap колонок, сброс currentPagedIndex и
-        // скролла, возврат шапки в #content при постраничном режиме
-        applyReadingMode(settings.get('readingMode'));
-
-        // 10. Позиция: восстановление или старт сверху
-        if (restorePct !== null && restorePct > MIN_SCROLL_PCT) {
-            restoreScrollToPct(restorePct);
-        } else if (restorePosition && posKey) {
-            restoreScrollPosition(posKey);
-        } else {
-            window.scrollTo(0, 0);
-        }
-
-        // 11. Возврат прозрачности
-        readerWrapper.style.opacity = '1';
-    } catch (err) {
-        // Сетевая ошибка, Cloudflare-челлендж или неожиданная структура DOM —
-        // полный fallback. Флаг freshChapter ставится только когда нет restorePct:
-        // если позиция была передана, проносим её через pendingPos чтобы ридер
-        // восстановил место чтения после перезагрузки, а не сбросил в 0.
-        readerWrapper.style.opacity = '1';
-        document.body.classList.remove('is-paged-mode');
-        pendingPopstate = []; // страница перезагружается — очередь не нужна
-        try {
-            if (restorePct !== null && restorePct > MIN_SCROLL_PCT) {
-                sessionStorage.setItem(STORAGE_KEYS.pendingPos, String(restorePct));
-                sessionStorage.removeItem(STORAGE_KEYS.freshChapter);
-            } else {
-                sessionStorage.setItem(STORAGE_KEYS.freshChapter, '1');
-            }
-        } catch (_) {}
-        window.location.href = targetHref;
-        // isNavigating не сбрасываем — страница уходит на перезагрузку
-        return;
-    }
-
-    isNavigating = false;
-    // isSpaNavigating держится ещё 120ms: подавляет trailing scroll-события
-    // от старого контента, пока layout новой главы не устоялся
-    setTimeout(() => {
-        isSpaNavigating = false;
-    }, 120);
-
-    // Replay any popstates that arrived while this fetch was in-flight, in order
-    if (pendingPopstate.length > 0) {
-        const { href, restorePosition: rp, restorePct: rpct } = pendingPopstate.shift();
-        navigateToChapter(href, { pushHistory: false, restorePosition: rp, restorePct: rpct });
     }
 }
 
@@ -4513,7 +4205,7 @@ function buildCardTopBar(workInfo) {
                 document.body.appendChild(textarea);
                 textarea.select();
                 try {
-                    document.execCommand('copy');
+                    if (!document.execCommand('copy')) throw new Error('Copy rejected');
                     showCardSnackbar('Ссылка скопирована');
                 } catch (_) {
                     showCardSnackbar('Не удалось скопировать');
@@ -4547,11 +4239,7 @@ function buildCardHero(workInfo) {
             className: 'm3-card-cover is-placeholder',
             attrs: { 'aria-label': 'Обложка отсутствует' }
         }, [
-            createSvgIcon(ICONS.autoStories),
-            workInfo.title && el('span', {
-                className: 'm3-card-cover-monogram',
-                text: workInfo.title.trim().charAt(0).toUpperCase()
-            })
+            FicbookCore.createBookIcon()
         ].filter(Boolean));
 
     // Creators: horizontal list of chips (avatar + nick + role badge)
@@ -4701,10 +4389,7 @@ function ensureChaptersRendered() {
                     click: () => {
                         // Deliberate chapter choice = fresh start (consistent
                         // with the reader TOC behavior)
-                        setReadIntent();
-                        try {
-                            sessionStorage.setItem(STORAGE_KEYS.freshChapter, '1');
-                        } catch (_) {}
+                        setReadIntent(ch.href, { fresh: true });
                     }
                 }
             }, [
@@ -4733,16 +4418,12 @@ function ensureChaptersRendered() {
 // Stats capsules: strict [icon] [number] format — no text labels, so all
 // four capsules fit one line (see .m3-card-dock-feedback-stats in CSS).
 function buildFeedbackStatsRow(workInfo) {
+    // Resolve actions by their semantic icon/label in the live source DOM.
+    const live = extractWorkInfo(document);
+    Object.assign(workInfo.stats, live.stats);
     const { stats } = workInfo;
-    // Vue mounts .jsVueComponent buttons after DOMContentLoaded, so stored
-    // workInfo.likeNode/followNode are always null at scrape time. Query live
-    // DOM here — this function runs lazily when user opens the feedback tab,
-    // by which time Vue has already mounted the buttons.
-    const hatBtns = [...document.querySelectorAll('section.fanfic-hat button.jsVueComponent, .hat-actions-container button.jsVueComponent')];
-    const likeNode = hatBtns.find(b => b.querySelector('use[href*="ic_thumbs-up"], use[xlink\\:href*="ic_thumbs-up"]'))
-        || hatBtns[0] || workInfo.likeNode;
-    const followNode = hatBtns.find(b => b.querySelector('use[href*="ic_star"], use[xlink\\:href*="ic_star"]'))
-        || hatBtns[1] || workInfo.followNode;
+    const likeNode = live.likeNode?.isConnected ? live.likeNode : null;
+    const followNode = live.followNode?.isConnected ? live.followNode : null;
     const lazyReward = () => {
         const btn = document.querySelector('.fanfic-reward-container button, .fanfic-reward-container a[href*="reward"]');
         if (btn) btn.click();
@@ -4758,12 +4439,12 @@ function buildFeedbackStatsRow(workInfo) {
 
     return el('div', { className: 'm3-card-dock-feedback-stats' },
         capsules.map(([icon, value, nativeNode, href, lazyClick]) => {
-            const tag = href ? 'a' : 'div';
+            const tag = href ? 'a' : (nativeNode || lazyClick ? 'button' : 'div');
             const isInitiallyActive = nativeNode?.classList.contains('ds-btn-success-filled');
             const isInteractive = nativeNode || href || lazyClick;
             const capsule = el(tag, {
                 className: 'm3-card-dock-feedback-capsule' + (isInteractive ? ' is-interactive' : '') + (isInitiallyActive ? ' is-active' : ''),
-                attrs: href ? { href } : {}
+                attrs: href ? { href } : tag === 'button' ? { type: 'button', 'aria-label': icon === ICONS.thumbUp ? 'Нравится' : icon === ICONS.star ? 'Жду продолжения' : 'Награды' } : {}
             }, [
                 el('span', { className: 'm3-card-dock-feedback-capsule-icon' }, [createSvgIcon(icon)]),
                 el('span', { className: 'm3-card-dock-feedback-capsule-value', text: String(value) })
@@ -4780,8 +4461,8 @@ function buildFeedbackStatsRow(workInfo) {
                         const syncState = () => {
                             if (valueEl) {
                                 const txt = nativeNode.textContent || '';
-                                const m = txt.match(/\d[\d\s]*/);
-                                if (m) valueEl.textContent = m[0].trim();
+                                const count = FicbookCore.parseCount(txt);
+                                if (count !== null) valueEl.textContent = String(count);
                             }
                             capsule.classList.toggle('is-active', nativeNode.classList.contains('ds-btn-success-filled'));
                         };
@@ -4848,85 +4529,7 @@ function buildFeedbackAwardsSection(workInfo) {
 // throttled scroll-watcher logic. The controller owns the fetch loop and
 // the near-bottom listener; the caller supplies the fetch function and the
 // item renderer.
-function createPagedFeedController({ fetchPage, renderItems, loadingText, errorText, threshold = 200 }) {
-    const state = {
-        ficId: null,
-        initialized: false,
-        page: 1,
-        hasMore: true,
-        isLoading: false,
-        items: []
-    };
 
-    function reset(ficId) {
-        state.ficId = ficId;
-        state.initialized = false;
-        state.page = 1;
-        state.hasMore = true;
-        state.isLoading = false;
-        state.items = [];
-    }
-
-    async function loadNextPage(listEl, { replace = false } = {}) {
-        if (!listEl) return;
-        if (!state.hasMore || state.isLoading) return;
-
-        state.isLoading = true;
-
-        if (replace) {
-            listEl.replaceChildren(el('div', {
-                className: 'm3-card-dock-collections-loading',
-                text: loadingText
-            }));
-        } else if (state.items.length > 0) {
-            listEl.appendChild(el('div', {
-                className: 'm3-card-dock-collections-loading',
-                text: 'Загрузка…'
-            }));
-        }
-
-        try {
-            const result = await fetchPage(state.ficId, state.page);
-            state.hasMore = Boolean(result.hasMore);
-            state.items = state.items.concat(result.items || []);
-            state.page += 1;
-            renderItems(listEl, state.items);
-        } catch (_) {
-            if (state.items.length === 0) {
-                listEl.replaceChildren(el('div', {
-                    className: 'm3-card-dock-chapters-empty',
-                    text: errorText
-                }));
-                state.hasMore = false;
-            } else {
-                // Drop the loader row; the next scroll retries this page
-                listEl.querySelector('.m3-card-dock-collections-loading')?.remove();
-            }
-        } finally {
-            state.isLoading = false;
-        }
-    }
-
-    // Throttled (~90ms) near-bottom check on the tab's scroll container
-    function bindScroll(container, listEl) {
-        if (!container || container._feedScrollBound) return;
-        container._feedScrollBound = true;
-
-        let lastCheck = 0;
-        container.addEventListener('scroll', () => {
-            const now = Date.now();
-            if (now - lastCheck < 90) return;
-            lastCheck = now;
-
-            const remaining = container.scrollHeight - container.scrollTop - container.clientHeight;
-            if (remaining < threshold) {
-                loadNextPage(listEl);
-            }
-        }, { passive: true });
-    }
-
-    return { state, reset, loadNextPage, bindScroll };
-}
 
 // Feedback tab: stats capsules + awards
 function ensureFeedbackTabLoaded() {
@@ -5073,12 +4676,7 @@ function buildCardDock(workInfo, resumeTarget) {
         attrs: { href: pillHref, 'aria-label': isResume ? 'Продолжить чтение' : 'Читать' },
         events: {
             click: () => {
-                setReadIntent();
-                if (!isResume) {
-                    try {
-                        sessionStorage.setItem(STORAGE_KEYS.freshChapter, '1');
-                    } catch (_) {}
-                }
+                setReadIntent(pillHref, { fresh: !isResume, pct: isResume ? resumeTarget.pct : null });
             }
         }
     }, [isResume ? 'Продолжить' : 'Читать']);
@@ -5168,16 +4766,18 @@ function buildCardDock(workInfo, resumeTarget) {
     ]);
 
     // "Прочитано" action pill: shown only when the native Vue button was found
-    if (workInfo.readNode) {
+    {
         const readActionPill = el('button', {
             className: 'm3-card-dock-read-action-pill',
             attrs: { type: 'button', 'aria-label': 'Отметить как прочитанное' },
             events: {
                 click: () => {
-                    try { workInfo.readNode.click(); } catch (_) {}
+                    const node = extractWorkInfo(document).readNode;
+                    if (node?.isConnected) { try { node.click(); } catch (_) {} }
                 }
             }
         }, [createSvgIcon(ICONS.checkCircle), 'Прочитано']);
+        readActionPill.hidden = !workInfo.readNode;
         controlsDock.appendChild(readActionPill);
     }
 
@@ -5378,6 +4978,7 @@ function initBookCard() {
 
     const { ficId } = getFicParams();
     const workInfo = extractWorkInfo(document);
+    FicbookCore.rememberWork({ ficId: getFicParams().ficId, title: workInfo.title, coverUrl: workInfo.coverUrl });
 
     // Seed the shared chapter cache so the reader TOC skips its fetch
     seedChaptersCacheFromCard(ficId, workInfo.chapters);
@@ -5431,7 +5032,37 @@ function initBookCard() {
     }
 
     checkMetadataTruncation();
-
+    const sourceHat = document.querySelector('section.fanfic-hat');
+    if (sourceHat) {
+        let pending = false;
+        const observer = new MutationObserver(() => {
+            if (pending) return;
+            pending = true;
+            requestAnimationFrame(() => {
+                pending = false;
+                if (!cardRoot.isConnected) { observer.disconnect(); return; }
+                const live = extractWorkInfo(document);
+                Object.assign(workInfo.stats, live.stats);
+                workInfo.readNode = live.readNode;
+                const read = cardRoot.querySelector('.m3-card-dock-read-action-pill');
+                if (read) read.hidden = !live.readNode;
+                const row = cardRoot.querySelector('.m3-card-dock-feedback-stats');
+                if (row) { const next = buildFeedbackStatsRow(workInfo); if (next) row.replaceWith(next); }
+                const feedback = cardRoot.querySelector('.m3-card-dock-feedback');
+                if (!row && feedback?._feedbackLoaded) {
+                    const next = buildFeedbackStatsRow(workInfo); if (next) feedback.prepend(next);
+                }
+                const cover = cardRoot.querySelector('.m3-card-cover.is-placeholder');
+                if (cover && live.coverUrl) {
+                    cover.classList.remove('is-placeholder');
+                    cover.replaceChildren(el('img', { attrs: { src: live.coverUrl, alt: live.title || 'Обложка', loading: 'lazy', referrerpolicy: 'no-referrer' } }));
+                    workInfo.coverUrl = live.coverUrl;
+                }
+            });
+        });
+        observer.observe(sourceHat, { childList: true, subtree: true, characterData: true, attributes: true });
+        window.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+    }
     bookCardInitialized = true;
 }
 
@@ -5489,13 +5120,7 @@ function showResumeBanner(rollback, { variant = 'reader' } = {}) {
         events: {
             click: () => {
                 removeResumeBanner();
-                // Во всех вариантах: полный reload с pendingPos — тот же путь что
-                // кнопка «Продолжить», которая работает стабильно.
-                try {
-                    sessionStorage.setItem(STORAGE_KEYS.pendingPos, String(rollback.pct));
-                    sessionStorage.removeItem(STORAGE_KEYS.freshChapter);
-                } catch (_) {}
-                window.location.href = target.href;
+                navigateFull(target.href, { pct: rollback.pct });
             }
         }
     }, [
@@ -5537,49 +5162,16 @@ function showResumeBanner(rollback, { variant = 'reader' } = {}) {
 // сравнение единственной главы внутри findResumeRollback.
 function maybeShowResumeBanner() {
     const { ficId, partId } = getFicParams();
-    if (!ficId) return;
-
-    const currentPartId = partId || 'root';
-
-    // Берём фактическую позицию скролла, а не из localStorage:
-    // localStorage хранит furthest-read, поэтому разница была бы всегда ~0
-    // (особенно для однотомника), и баннер никогда бы не показывался.
-    let currentPct = 0;
-    try {
-        const scrollable = document.documentElement.scrollHeight - window.innerHeight;
-        if (scrollable > 0) currentPct = window.scrollY / scrollable;
-    } catch (_) {}
-
-    let chapters = null;
-    try {
-        const raw = sessionStorage.getItem(STORAGE_KEYS.chaptersList(ficId));
-        if (raw) chapters = JSON.parse(raw);
-    } catch (_) {}
-
-    // Fallback: in-memory cache (populated by SPA navigation / card scrape)
-    if (!Array.isArray(chapters) || chapters.length === 0) {
-        const cached = chaptersCache.get(ficId);
-        if (Array.isArray(cached) && cached.length > 0) chapters = cached;
-    }
-
-    const rollback = findResumeRollback(ficId, chapters, currentPartId, currentPct);
-    if (rollback) {
-        showResumeBanner(rollback, { variant: 'reader' });
-        return;
-    }
-
-    // Если список глав ещё не загружен (холодный старт) — пробуем async.
-    // Нужно для многотомников: без списка findResumeRollback думает что это
-    // однотомник и не находит furthest-главу по partId.
-    if (chapters !== null) return; // список есть, но rollback не нашёлся
-    fetchChaptersList(ficId).then((list) => {
-        if (!Array.isArray(list) || list.length <= 1) return;
-        // Проверяем что юзер всё ещё на той же странице
-        const { ficId: nowFicId, partId: nowPartId } = getFicParams();
-        if (nowFicId !== ficId || (nowPartId || 'root') !== currentPartId) return;
-        const rollback2 = findResumeRollback(ficId, list, currentPartId, currentPct);
-        if (rollback2) showResumeBanner(rollback2, { variant: 'reader' });
-    }).catch(() => {});
+    if (!ficId || isRestoringPosition || isSpaNavigating) return;
+    const currentPart = partId || 'root';
+    const check = list => {
+        if (activeMountedFicId !== ficId || activeMountedPartId !== currentPart || isRestoringPosition || isSpaNavigating) return;
+        const rollback = findResumeRollback(ficId, list, currentPart, positionTracker.measure());
+        if (rollback) showResumeBanner(rollback, { variant: 'reader' });
+    };
+    const list = cachedChapters(ficId);
+    if (list) check(list);
+    else fetchChaptersList(ficId).then(check).catch(() => check(null));
 }
 
 // --- main.js ---
@@ -5625,18 +5217,17 @@ function ensureSettingsSheetBuilt() {
 // старый наблюдатель держит ссылку на удалённый узел
 function rebindResizeObserver(newContent) {
     if (resizeObserverDisconnect) resizeObserverDisconnect();
-    resizeObserverDisconnect = observeResize(newContent, recalculateMetrics);
+    resizeObserverDisconnect = observeResize(newContent, () => positionTracker.onResize());
 }
 
 function setupKeyboardShortcuts() {
     window.addEventListener('keydown', (e) => {
-        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName)) return;
-
         if (e.key === 'Escape') {
             // Единственный диспетч закрытия: верхнее окно стека оверлеев
-            OverlayManager.closeTop();
+            if (FicbookCore.handleBack()) e.preventDefault();
             return;
         }
+        if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.isContentEditable) return;
 
         if (OverlayManager.hasActive()) {
             return;
@@ -5698,7 +5289,7 @@ function initReaderMode() {
     // !important rules in 03-content.css — no JS style sweep needed
     const fab = el('button', {
         className: 'm3-fab',
-        attrs: { type: 'button', 'aria-label': 'Меню настроек' },
+        attrs: { id: 'm3-fab', type: 'button', 'aria-label': 'Меню настроек' },
         events: { click: openSettingsSheet }
     }, [createSvgIcon(ICONS.tune)]);
 
@@ -5710,6 +5301,16 @@ function initReaderMode() {
     document.body.replaceChildren(readerWrapper);
     document.body.className = '';
     document.body.appendChild(fab);
+    document.body.appendChild(el('button', {
+        className: 'm3-standard-btn',
+        attrs: { id: 'm3-text-selection-exit', type: 'button', hidden: '', 'aria-label': 'Завершить выделение текста' },
+        text: 'Завершить выделение', events: { click: () => setTextSelectionMode(false) }
+    }));
+    const selectionStyle = el('style', { text: '#m3-text-selection-exit{position:fixed;right:16px;bottom:90px;z-index:6000}body.is-text-selection-mode .m3-paged-touch-zones{pointer-events:none!important}body.is-text-selection-mode #content{user-select:text!important;-webkit-user-select:text!important}' });
+    document.head.appendChild(selectionStyle);
+    const { ficId, partId } = getFicParams();
+    rebindContentScrollListener(textContent);
+    setActiveMountedPart(partId, ficId);
     revealAfterMount();
 
     // Инициализация подсистем интерфейса
@@ -5722,9 +5323,9 @@ function initReaderMode() {
     mainNavContainerRef = mainNavContainer;
     scheduleDeferredInit();
 
-    applyReadingMode(settings.get('readingMode'));
+    void applyReadingMode(settings.get('readingMode'), { preservePosition: false });
 
-    resizeObserverDisconnect = observeResize(textContent, recalculateMetrics);
+    rebindResizeObserver(textContent);
 
     if ('scrollRestoration' in history) {
         history.scrollRestoration = 'manual';
@@ -5734,45 +5335,23 @@ function initReaderMode() {
         history.replaceState(null, '', window.location.pathname + window.location.search);
     }
 
-    const { ficId, partId } = getFicParams();
     const storageKey = STORAGE_KEYS.chapterPos(ficId, partId);
-    let isFreshNavigation = false;
-    try {
-        isFreshNavigation = sessionStorage.getItem(STORAGE_KEYS.freshChapter) === '1';
-    } catch (_) {}
-
-    // Одноразовый pendingPos: resume-тап с карточки проносит pct через
-    // sessionStorage (ридер там не смонтирован → полный reload). Потребляем
-    // и удаляем сразу, чтобы он не утёк в следующую загрузку.
-    let pendingPct = 0;
-    try {
-        const rawPending = sessionStorage.getItem(STORAGE_KEYS.pendingPos);
-        if (rawPending !== null) {
-            pendingPct = parseFloat(rawPending) || 0;
-            sessionStorage.removeItem(STORAGE_KEYS.pendingPos);
-        }
-    } catch (_) {}
-
-    if (isFreshNavigation) {
-        try {
-            sessionStorage.removeItem(STORAGE_KEYS.freshChapter);
-            localStorage.removeItem(storageKey);
-        } catch (_) {}
-        window.scrollTo(0, 0);
-    } else if (pendingPct > MIN_SCROLL_PCT) {
-        restoreScrollToPct(pendingPct);
-    } else {
-        restoreScrollPosition(storageKey);
-    }
+    const intent = initialNavigationIntent || FicbookCore.consumeNavigationIntent();
+    const restoration = intent.fresh ? restoreScrollToPct(0)
+        : intent.pct !== null ? restoreScrollToPct(intent.pct) : restoreScrollPosition(storageKey);
 
     setupScrollPositionTracking();
     setupKeyboardShortcuts();
     // Фиксируем смонтированную главу и показываем подсказку отката (если
     // текущая позиция позади furthest-read точки)
-    if (typeof setActiveMountedPart === 'function') setActiveMountedPart(partId, ficId);
     if (typeof markActiveChapter === 'function') markActiveChapter(ficId, partId);
-    if (typeof maybeShowResumeBanner === 'function') maybeShowResumeBanner();
     isInitialized = true;
+    restoration.then(() => {
+        if (!isSpaNavigating && !isNavigating && activeMountedFicId === ficId && activeMountedPartId === (partId || 'root')) {
+            positionTracker.record(positionTracker.measure());
+            maybeShowResumeBanner();
+        }
+    }).catch(error => console.warn('[Ficbook] Position restore failed', error.name));
 }
 
 // Two-state router: chapter reader vs book card.
@@ -5801,6 +5380,12 @@ function routePage() {
     }
 
     const { state, ficId, partId } = detectPageState();
+    if (state === 'unknown' || (state === 'work' && hasReadIntent)) {
+        style.remove(); revealAfterMount();
+        return false;
+    }
+    initialNavigationIntent = FicbookCore.consumeNavigationIntent();
+    if (!style.parentNode) (document.head || document.documentElement).appendChild(style);
 
     if (state === 'chapter' && (partId || hasReadIntent)) {
         initReaderMode();
@@ -5877,6 +5462,7 @@ function startDomObserver() {
             domObserver = null;
         }
         if (!isInitialized && !isBookCardActive()) {
+            style.remove();
             revealAfterMount();
         }
     }, 2500);

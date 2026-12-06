@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Ficbook Material 3 Reader",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "Material 3 Dark Reader for ficbook.net",
   "content_scripts": [
     {
@@ -9,20 +9,14 @@
         "*://ficbook.net/*",
         "*://*.ficbook.net/*"
       ],
-      "js": ["ficbook_reader.js"],
-      "run_at": "document_start"
-    },
-    {
-      "matches": [
-        "*://ficbook.net/*",
-        "*://*.ficbook.net/*"
-      ],
-      "js": ["ficbook_home.js"],
+      "js": ["vendor/purify.min.js", "ficbook_core.js", "ficbook_progress.js", "ficbook_reader.js", "ficbook_home.js"],
       "run_at": "document_start"
     }
   ],
   "permissions": [
-    "geckoViewAddons"
+    "geckoViewAddons",
+    "nativeMessaging",
+    "nativeMessagingFromContent"
   ],
   "browser_specific_settings": {
     "gecko": {

@@ -1,0 +1,22 @@
+{
+  "name": "ficbook-plus-checks",
+  "version": "1.0.4",
+  "private": true,
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "check": "node tests/check-sources.cjs",
+    "test:unit": "node --test tests/core.test.cjs tests/native-contract.test.cjs",
+    "test:browser": "node --test tests/browser.test.cjs",
+    "test": "npm run check && npm run test:unit && npm run test:browser"
+  },
+  "devDependencies": {
+    "@ast-grep/lang-kotlin": "0.0.7",
+    "@ast-grep/napi": "0.51.3",
+    "acorn": "8.19.0",
+    "acorn-walk": "8.3.5",
+    "eslint": "10.16.0",
+    "globals": "17.15.0",
+    "jsdom": "31.0.1",
+    "playwright": "1.65.2"
+  }
+}
