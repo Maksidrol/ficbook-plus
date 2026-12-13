@@ -2,17 +2,36 @@
     'use strict';
 
     // Запускаемся только на реальных страницах чтения:
-    // /readfic/{ficId}              — однотомное произведение
+    // /readfic/{ficId}              — карточка работы или её единственная глава
     // /readfic/{ficId}/{partId}     — глава (partId = UUID или число)
     // Служебные суффиксы (/thanks-author-page, /rate-page и т.п.) не совпадают.
-    if (!globalThis.FicbookCore?.readRoute()) return;
+    if (!globalThis.FicbookCore?.readRoute() && !globalThis.FicbookOffline) return;
 
     // Shared Core also keeps challenge/error documents dark when this UI is removed.
 
     try {
+    // The library needs the same metadata parser, without mounting reader UI or styles.
+    if (globalThis.FicbookOffline && !FicbookCore.readRoute()) {
+        globalThis.FicbookDownloads?.setParser(extractWorkInfo);
+        return;
+    }
     const style = document.createElement('style');
     style.id = 'ficbook-m3-reader-styles';
-    style.textContent = `:root{--m3-font-scale:1;--reader-font-size:19px;--reader-line-height:1.85;--reader-font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;--reader-text-align:justify;--reader-hyphens:none;--reader-bg:#141414;--reader-text:#E0E0E0;--md-surface:#000000;--md-surface-container:#1B1B1B;--md-surface-container-high:#2B2B2B;--md-primary:#D0BCFF;--md-primary-container:#4F378B;--md-on-primary-container:#EADDFF;--md-on-surface:#E6E1E5;--md-on-surface-variant:#9E9E9E;--md-error:#FFB4AB;--sat:env(safe-area-inset-top,0px);--sab:max(24px,env(safe-area-inset-bottom,0px));--sal:max(20px,env(safe-area-inset-left,0px));--sar:max(20px,env(safe-area-inset-right,0px))}html,body{background-color:var(--reader-bg) !important;background:var(--reader-bg) !important;margin:0 !important;padding:0 !important;width:100% !important;min-height:100vh !important;color:var(--reader-text) !important;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif !important;-webkit-font-smoothing:antialiased !important;-webkit-tap-highlight-color:transparent !important;overflow-x:hidden !important}#clean-reader-container{display:block;width:100%;max-width:820px;min-height:100vh;margin:0 auto;box-sizing:border-box;overflow-x:hidden;background-color:var(--reader-bg);color:var(--reader-text);padding:var(--sat) max(20px,var(--sar)) max(110px,calc(90px + var(--sab))) max(20px,var(--sal));transition:opacity 0.2s ease}.fanfic-text-promo,.fanfic-text-promo-actions,.js-text-insert,.fb-ad-slot,.js-fb-ad-slot,.open-in-reader,.js-collapsible,.global-banner-2,iframe,app-install-ads{display:none !important}.m3-card{background:transparent !important;padding:6px 10px 18px 10px !important;margin:0 0 16px 0 !important;text-align:center !important;break-inside:avoid !important;page-break-inside:avoid !important;-webkit-column-break-inside:avoid !important;width:100% !important;box-sizing:border-box !important}.m3-fic-title{font-size:calc(var(--m3-font-scale,1)*13px) !important;font-weight:500 !important;color:var(--md-primary,#D0BCFF) !important;letter-spacing:0.2px !important;margin-bottom:6px !important;text-transform:uppercase !important;text-align:center !important;line-height:1.4 !important}.m3-part-title{font-size:calc(var(--m3-font-scale,1)*26px) !important;font-weight:700 !important;color:var(--reader-text) !important;margin:0 0 6px 0 !important;font-family:var(--reader-font-family) !important;text-align:center !important;line-height:1.3 !important}.m3-part-date{font-size:calc(var(--m3-font-scale,1)*12px) !important;color:var(--md-on-surface-variant,#9E9E9E) !important;text-align:center !important;line-height:1.4 !important}#clean-reader-container #content{background:transparent !important;font-family:var(--reader-font-family) !important;font-size:var(--reader-font-size) !important;line-height:var(--reader-line-height) !important;text-align:var(--reader-text-align) !important;text-justify:inter-word !important;hyphens:var(--reader-hyphens) !important;-webkit-hyphens:var(--reader-hyphens) !important;letter-spacing:0.01em !important;color:var(--reader-text) !important;word-break:break-word !important;white-space:pre-wrap !important;overflow-wrap:break-word !important;padding:6px 2px !important;user-select:text !important;-webkit-user-select:text !important}#clean-reader-container #content :is(p,span,div,a,b,strong,i,em,u,s,strike,sub,sup,li,td,th,.part-text):not(.m3-card,.m3-card *,.part-footnote,.footnote-link){font-size:inherit !important;line-height:inherit !important;font-family:inherit !important;color:inherit !important;hyphens:inherit !important;-webkit-hyphens:inherit !important}#clean-reader-container #content a,#clean-reader-container #content .part-footnote,#clean-reader-container #content .footnote-link{color:var(--md-primary,#D0BCFF) !important;text-decoration:underline !important;cursor:pointer !important}#clean-reader-container #content .part-footnote,#clean-reader-container #content .footnote-link{display:inline-block !important;min-width:28px !important;min-height:28px !important;padding:4px 6px !important;vertical-align:middle !important;line-height:1.2 !important;border-radius:4px !important;font-size:calc(var(--m3-font-scale,1)*13px) !important;font-weight:600 !important;touch-action:manipulation !important}#clean-reader-container #content blockquote{background-color:var(--md-surface-container,#1B1B1B) !important;border-left:3px solid var(--md-primary-container,#4F378B) !important;padding:10px 16px !important;margin:14px 0 !important;border-radius:4px !important;font-size:inherit !important;line-height:inherit !important}#clean-reader-container #content :is(img,picture,svg,table,video){max-width:100% !important;height:auto !important;break-inside:avoid !important;page-break-inside:avoid !important;-webkit-column-break-inside:avoid !important;box-sizing:border-box !important}body.is-paged-mode{overflow:hidden !important;height:100vh !important;height:100dvh !important;width:100vw !important}body.is-paged-mode #clean-reader-container{height:100vh !important;height:100dvh !important;max-height:100vh !important;max-height:100dvh !important;width:100vw !important;max-width:100vw !important;overflow:hidden !important;padding:var(--sat) var(--sar) var(--sab) var(--sal) !important;display:flex !important;flex-direction:column !important}body.is-paged-mode #clean-reader-container #content,body.is-paged-mode #content{flex:1 1 0px !important;width:100% !important;height:100% !important;min-height:0 !important;box-sizing:border-box !important;column-width:calc(100vw - var(--sal) - var(--sar)) !important;column-gap:0px !important;column-fill:auto !important;overflow-x:scroll !important;overflow-y:hidden !important;scroll-snap-type:none !important;scrollbar-width:none !important;padding:0 !important;margin:0 !important;word-break:break-word !important;overflow-wrap:break-word !important}body.is-paged-mode #clean-reader-container #content::-webkit-scrollbar,body.is-paged-mode #content::-webkit-scrollbar{display:none !important}body.is-paged-mode .m3-paged-touch-zones{touch-action:none !important}body.is-paged-mode .m3-fab{display:none !important}.m3-paged-touch-zones{position:fixed;inset:0;display:none;z-index:9980;pointer-events:auto;user-select:none;-webkit-user-select:none}body.is-paged-mode .m3-paged-touch-zones{display:block}.m3-bottom-sheet-scrim{position:fixed;inset:0;background-color:rgba(0,0,0,0.6);opacity:0;visibility:hidden;z-index:9998;transition:opacity 0.24s cubic-bezier(0.2,0,0,1),visibility 0.24s;touch-action:none;pointer-events:none}.m3-bottom-sheet-scrim.open{opacity:1;visibility:visible;pointer-events:auto}.m3-bottom-sheet{position:fixed;left:0;right:0;bottom:0;background-color:#1E1E1E;color:var(--md-on-surface);border-radius:28px 28px 0 0;z-index:9999;padding:0 16px max(16px,env(safe-area-inset-bottom,16px)) 16px;box-shadow:0 -4px 24px rgba(0,0,0,0.6);transform:translateY(105%);transition:transform 0.28s cubic-bezier(0.2,0,0,1),background-color 0.2s cubic-bezier(0.2,0,0,1),box-shadow 0.2s cubic-bezier(0.2,0,0,1);box-sizing:border-box;display:flex;flex-direction:column;max-height:90vh;pointer-events:none;touch-action:none}.m3-bottom-sheet.open{transform:translateY(0);pointer-events:auto;touch-action:pan-y}.m3-drag-handle-bar{width:100%;height:32px;display:flex;align-items:center;justify-content:center;cursor:grab;touch-action:none;flex-shrink:0;transition:opacity 0.2s cubic-bezier(0.2,0,0,1)}.m3-drag-handle{width:32px;height:4px;background-color:#555555;border-radius:2px}.m3-sheet-content{display:flex;flex-direction:column;gap:12px;width:100%;flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}.m3-sheet-content > .m3-connected-group,.m3-sheet-content > .m3-toolbar-auto-grid{transition:opacity 0.2s cubic-bezier(0.2,0,0,1)}body.is-scrubbing .m3-bottom-sheet-scrim{opacity:0 !important;pointer-events:none !important}body.is-scrubbing .m3-bottom-sheet{background-color:transparent !important;box-shadow:none !important}body.is-scrubbing .m3-drag-handle-bar,body.is-scrubbing .m3-sheet-content > .m3-connected-group,body.is-scrubbing .m3-sheet-content > .m3-toolbar-auto-grid{opacity:0 !important;pointer-events:none !important}.m3-scrubber-dock{position:relative;width:100%;height:50px;background-color:#202020;border-radius:9999px;display:flex;align-items:center;padding:0 18px;box-sizing:border-box;box-shadow:0 4px 16px rgba(0,0,0,0.5);margin-bottom:4px}.m3-slider-track-wrap{position:relative;width:100%;height:28px;display:flex;align-items:center;touch-action:none}.m3-slider-track{position:relative;width:100%;height:12px;background-color:#3C3C3C;border-radius:9999px;overflow:hidden}.m3-slider-active-fill{position:absolute;top:0;left:0;bottom:0;width:0%;background-color:#FFFFFF;border-radius:9999px 0 0 9999px !important;pointer-events:none}.m3-slider-thumb-line{position:absolute;top:50%;left:0%;width:4px;height:24px;background-color:#FFFFFF;border-radius:2px;transform:translate(-50%,-50%);z-index:4;pointer-events:none}.m3-slider-ticks{position:absolute;inset:0;pointer-events:none;mix-blend-mode:difference;z-index:2}.m3-slider-tick{position:absolute;top:50%;width:4px;height:4px;border-radius:50%;background-color:#FFFFFF;transform:translate(-50%,-50%)}.m3-slider-bubble{position:absolute;bottom:40px;left:0%;transform:translateX(-50%) scale(0.85);background-color:#FFFFFF;color:#000000;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:700;height:30px;min-width:32px;padding:0 8px;border-radius:9999px;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 14px rgba(0,0,0,0.6);pointer-events:none;z-index:10;opacity:0;transition:opacity 0.15s,transform 0.15s;box-sizing:border-box;white-space:nowrap}.m3-slider-bubble.visible{opacity:1;transform:translateX(-50%) scale(1)}.m3-slider-native-input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;z-index:5;margin:0}.m3-fab{position:fixed;right:max(20px,var(--sar));bottom:max(24px,calc(16px + var(--sab)));z-index:9990;width:56px;height:56px;border-radius:16px;background-color:var(--md-surface-container-high,#2B2B2B);color:var(--md-on-surface,#E6E1E5);border:none;box-shadow:0 4px 18px rgba(0,0,0,0.65);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:transform 0.2s cubic-bezier(0.2,0,0,1),background-color 0.15s;touch-action:manipulation}.m3-fab:active,.m3-fab:focus-visible{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF);transform:scale(0.92);outline:none}.m3-fab svg{width:24px;height:24px;fill:currentColor}.m3-connected-group{display:flex;width:100%;gap:2px}.m3-connected-btn{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:44px;padding:0 10px;background-color:var(--md-surface-container-high,#2B2B2B);border:none;color:var(--md-on-surface,#E6E1E5);text-decoration:none;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;box-sizing:border-box;touch-action:manipulation;user-select:none;cursor:pointer;transition:background 0.15s}.m3-connected-btn:first-child{border-radius:9999px 4px 4px 9999px}.m3-connected-btn:not(:first-child):not(:last-child){border-radius:4px}.m3-connected-btn:last-child{border-radius:4px 9999px 9999px 4px}.m3-connected-btn:active,.m3-connected-btn:focus-visible{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF);outline:none}.m3-connected-btn.disabled{opacity:0.38;pointer-events:none}.m3-connected-btn.icon-only{flex:0 0 56px;padding:0}.m3-connected-btn svg,.m3-standard-btn svg,.m3-split-btn-trailing svg,.m3-pull-indicator svg{width:18px;height:18px;fill:currentColor;flex-shrink:0}.m3-toolbar-auto-grid{display:flex;flex-wrap:wrap;gap:8px;width:100%;justify-content:center;align-items:center}.m3-grid-item{flex:1 1 calc(50% - 4px);min-width:calc(50% - 4px);max-width:calc(50% - 4px);display:flex;justify-content:center;align-items:center;position:relative;box-sizing:border-box}.m3-grid-item.full-width{flex:1 1 100%;min-width:100%;max-width:100%}.m3-split-stepper,.m3-split-button-container{position:relative;display:inline-flex;align-items:center;gap:2px;height:40px;width:100%}.m3-split-stepper-btn{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:100%;padding:0 8px;background-color:var(--md-surface-container-high,#2B2B2B);border:none;color:var(--md-on-surface,#E6E1E5);font-size:calc(var(--m3-font-scale,1)*13px);font-weight:700;cursor:pointer;user-select:none;touch-action:manipulation}.m3-split-stepper-btn:active,.m3-split-stepper-btn:focus-visible{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF);outline:none}.m3-split-stepper-btn.left{border-radius:9999px 4px 4px 9999px}.m3-split-stepper-btn.right{border-radius:4px 9999px 9999px 4px}.m3-split-stepper-icon{font-size:calc(var(--m3-font-scale,1)*16px);line-height:1;display:inline-block}.m3-split-stepper-val{flex:1.2;display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 6px;background-color:var(--md-surface-container-high,#2B2B2B);border-radius:4px;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;color:var(--md-on-surface,#E6E1E5);box-sizing:border-box;white-space:nowrap}.m3-split-btn-leading{flex:1;display:inline-flex;align-items:center;height:100%;padding:0 12px;background-color:var(--md-surface-container-high,#2B2B2B);border-radius:9999px 4px 4px 9999px;color:var(--md-on-surface,#E6E1E5);font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:none;cursor:pointer;user-select:none;touch-action:manipulation;transition:background-color 0.15s;box-sizing:border-box}.m3-split-btn-leading:active,.m3-split-btn-leading:focus-visible{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF);outline:none}.m3-split-btn-trailing{display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 10px;background-color:var(--md-surface-container-high,#2B2B2B);border-radius:4px 9999px 9999px 4px;color:var(--md-on-surface,#E6E1E5);border:none;cursor:pointer;user-select:none;touch-action:manipulation;transition:background-color 0.15s;box-sizing:border-box}.m3-split-btn-trailing:active,.m3-split-btn-trailing:focus-visible{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF);outline:none}.m3-split-btn-trailing svg{width:18px;height:18px;fill:currentColor;flex-shrink:0;transform:rotate(0deg);transition:transform 0.25s cubic-bezier(0.2,0,0,1)}.m3-split-button-container.is-open .m3-split-btn-trailing svg{transform:rotate(180deg)}.m3-menu-dropdown{position:absolute;top:calc(100% + 4px);right:0;min-width:160px;max-width:240px;background-color:#282828;border-radius:16px;padding:6px 4px;box-shadow:0 8px 24px rgba(0,0,0,0.75);z-index:1000;display:flex;flex-direction:column;gap:2px;opacity:0;visibility:hidden;overflow:hidden;transform:scale(0.92);transform-origin:top right;transition:opacity 0.2s cubic-bezier(0.2,0,0,1),transform 0.2s cubic-bezier(0.2,0,0,1),visibility 0.2s;pointer-events:none;box-sizing:border-box}.m3-split-button-container.open-up .m3-menu-dropdown{top:auto;bottom:calc(100% + 4px);transform-origin:bottom right}.m3-split-button-container.is-open .m3-menu-dropdown{opacity:1;visibility:visible;transform:scale(1);pointer-events:auto}.m3-menu-item{display:flex;align-items:center;width:100%;min-height:40px;padding:8px 14px;border-radius:10px;border:none;background:transparent;color:var(--md-on-surface,#E6E1E5);font-size:calc(var(--m3-font-scale,1)*14px);font-weight:400;text-align:left;cursor:pointer;user-select:none;box-sizing:border-box;transition:background-color 0.15s;touch-action:manipulation}.m3-menu-item:hover,.m3-menu-item:focus-visible{background-color:rgba(255,255,255,0.08);outline:none}.m3-menu-item:active{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF)}.m3-menu-item.is-selected{background-color:rgba(255,255,255,0.14);font-weight:600;color:var(--md-primary,#D0BCFF)}.m3-standard-btn{width:100%;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:40px;padding:0 14px;border-radius:9999px;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;cursor:pointer;user-select:none;border:none;background-color:var(--md-surface-container-high,#2B2B2B);color:var(--md-on-surface,#E6E1E5);transition:background-color 0.2s cubic-bezier(0.2,0,0,1);touch-action:manipulation;box-sizing:border-box}.m3-standard-btn.active{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF)}.m3-dialog-scrim{position:fixed;inset:0;background-color:rgba(0,0,0,0.7);z-index:10005;display:flex;align-items:center;justify-content:center;padding:16px;opacity:0;visibility:hidden;transition:opacity 0.2s cubic-bezier(0.2,0,0,1),visibility 0.2s;box-sizing:border-box}.m3-dialog-scrim.is-open{opacity:1;visibility:visible}.m3-dialog{background-color:#242424;border-radius:28px;padding:24px;width:100%;max-width:320px;box-shadow:0 12px 32px rgba(0,0,0,0.8);display:flex;flex-direction:column;gap:16px;transform:scale(0.92);transition:transform 0.2s cubic-bezier(0.2,0,0,1);box-sizing:border-box}.m3-dialog-scrim.is-open .m3-dialog{transform:scale(1)}.m3-dialog-title{font-size:calc(var(--m3-font-scale,1)*18px);font-weight:600;color:#FFFFFF;margin:0}.m3-dialog-field{display:flex;flex-direction:column;gap:6px}.m3-dialog-label{font-size:calc(var(--m3-font-scale,1)*12px);font-weight:500;color:rgba(255,255,255,0.7)}.m3-color-input-row{display:flex;align-items:center;gap:8px;background-color:#1A1A1A;border-radius:12px;padding:4px 10px;border:1px solid #333333}.m3-color-input-row:focus-within{border-color:var(--md-primary,#D0BCFF)}.m3-color-swatch{width:24px;height:24px;border-radius:50%;border:1px solid rgba(255,255,255,0.2);flex-shrink:0}.m3-hex-input{flex:1;background:transparent;border:none;color:#FFFFFF;font-size:calc(var(--m3-font-scale,1)*14px);font-family:monospace;text-transform:uppercase;outline:none;padding:6px 0}.m3-dialog-preview{border-radius:12px;padding:12px 14px;font-size:calc(var(--m3-font-scale,1)*13px);line-height:1.4;border:1px solid rgba(255,255,255,0.1);transition:background-color 0.15s,color 0.15s;user-select:none}.m3-dialog-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px}.m3-dialog-btn{background:transparent;border:none;color:var(--md-primary,#D0BCFF);font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;padding:8px 12px;border-radius:9999px;cursor:pointer;touch-action:manipulation;transition:background-color 0.15s}.m3-dialog-btn:hover,.m3-dialog-btn:focus-visible{background-color:rgba(255,255,255,0.08);outline:none}.m3-dialog-btn.reset{margin-right:auto;color:rgba(255,255,255,0.6)}.m3-toc-sheet{max-height:85vh;height:85vh;display:flex;flex-direction:column;padding-bottom:max(16px,var(--sab))}.m3-chapters-list-wrapper{position:relative;flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 8px 120px 8px;box-sizing:border-box;display:flex;flex-direction:column;gap:4px;width:100%;scroll-behavior:auto;scrollbar-width:none;-ms-overflow-style:none}.m3-chapters-list-wrapper::-webkit-scrollbar{display:none}.m3-ch-item{display:flex;flex-direction:row;align-items:center;gap:8px;min-height:52px;padding:8px 16px;border-radius:16px;text-decoration:none;color:var(--md-on-surface);background-color:transparent;box-sizing:border-box;transition:background-color 0.15s cubic-bezier(0.2,0,0,1);cursor:pointer;user-select:none}.m3-ch-item-info-col{display:flex;flex-direction:column;justify-content:center;flex:1;min-width:0}@media (hover:hover) and (pointer:fine){.m3-ch-item:hover{background-color:var(--md-surface-container-high)}}.m3-ch-item:focus-visible{outline:none;background-color:var(--md-surface-container-high)}.m3-ch-item.is-selected{background-color:var(--md-surface-container-high);font-weight:600;color:#FFFFFF}.m3-ch-item-title{font-size:calc(var(--m3-font-scale,1)*15px);font-weight:500;color:var(--md-on-surface);line-height:1.3}.m3-ch-item-sub{font-size:calc(var(--m3-font-scale,1)*12px);color:var(--md-on-surface-variant);line-height:1.3;margin-top:3px}.m3-toc-slider-dock{position:absolute;bottom:max(20px,calc(10px + var(--sab)));left:50%;transform:translateX(-50%);width:calc(100% - 32px);max-width:440px;height:50px;background-color:#202020;border-radius:9999px;display:flex;align-items:center;padding:0 18px;box-sizing:border-box;box-shadow:0 8px 24px rgba(0,0,0,0.85);z-index:10}.m3-toc-message{text-align:center;margin-top:40px;color:var(--md-on-surface-variant);font-size:calc(var(--m3-font-scale,1)*14px)}.m3-pull-indicator{position:fixed;z-index:99997;display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:9999px;background-color:#202020;color:var(--md-on-surface);font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;box-shadow:0 6px 20px rgba(0,0,0,0.75);opacity:0;pointer-events:none;transition:opacity 0.15s,transform 0.15s,background-color 0.2s,color 0.2s}.m3-pull-indicator.top{top:var(--sat);left:50%;transform:translateX(-50%) scale(0.85)}.m3-pull-indicator.bottom{bottom:max(24px,calc(16px + var(--sab)));left:50%;transform:translateX(-50%) scale(0.85)}.m3-pull-indicator.top.visible,.m3-pull-indicator.bottom.visible{opacity:1;transform:translateX(-50%) scale(1)}.m3-pull-indicator.left{left:var(--sal);top:50%;transform:translateY(-50%) scale(0.85)}.m3-pull-indicator.right{right:var(--sar);top:50%;transform:translateY(-50%) scale(0.85)}.m3-pull-indicator.left.visible,.m3-pull-indicator.right.visible{opacity:1;transform:translateY(-50%) scale(1)}.m3-pull-indicator.active{background-color:var(--md-primary-container);color:var(--md-on-primary-container);font-weight:600}.m3-footnote-scrim{position:fixed;inset:0;background:rgba(0,0,0,0.65);z-index:100000;opacity:0;pointer-events:none;transition:opacity 0.2s cubic-bezier(0.2,0,0,1)}.m3-footnote-scrim.open{opacity:1;pointer-events:auto}.m3-footnote-dialog{position:fixed;left:50%;bottom:max(24px,calc(16px + var(--sab)));transform:translate(-50%,20px) scale(0.95);width:calc(100% - 32px);max-width:520px;background-color:#2B2B2B !important;color:#E6E1E5 !important;border-radius:20px;padding:16px 20px;box-sizing:border-box;box-shadow:0 8px 30px rgba(0,0,0,0.75);z-index:100001;opacity:0;pointer-events:none;transition:opacity 0.2s cubic-bezier(0.2,0,0,1),transform 0.2s cubic-bezier(0.2,0,0,1)}.m3-footnote-dialog.open{opacity:1;pointer-events:auto;transform:translate(-50%,0) scale(1)}.m3-footnote-title{font-size:calc(var(--m3-font-scale,1)*13px);font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:var(--md-primary);margin-bottom:8px}.m3-footnote-body{font-size:calc(var(--m3-font-scale,1)*15px);line-height:1.5;color:#E6E1E5 !important;word-break:break-word;max-height:40vh;overflow-y:auto}#m3-book-card-root{--card-dock-collapsed:calc(70px + var(--sab));position:fixed;inset:0;z-index:5000;overflow-y:auto;-webkit-overflow-scrolling:touch;background-color:var(--reader-bg);color:var(--reader-text);box-sizing:border-box;overflow-x:hidden}.modal,.modal-backdrop,.v-overlay__content,.v-dialog,dialog,.dialog-frame-root{z-index:6000!important}.modal-open{overflow:hidden!important}.m3-card-page{width:100%;max-width:680px;margin:0 auto;padding:calc(var(--sat) + 52px) max(16px,var(--sar)) calc(var(--card-dock-collapsed) + 16px) max(16px,var(--sal));box-sizing:border-box;display:flex;flex-direction:column;gap:16px}.m3-card-top-bar{position:fixed;top:0;left:0;right:0;z-index:9980;display:flex;justify-content:space-between;align-items:center;width:100%;max-width:680px;margin:0 auto;padding:calc(var(--sat) + 6px) max(16px,var(--sar)) 10px max(16px,var(--sal));box-sizing:border-box;background:linear-gradient(var(--reader-bg) 60%,rgba(0,0,0,0));pointer-events:none}.m3-card-top-bar-actions{display:flex;gap:4px}.m3-card-top-bar-btn{width:40px;height:40px;border-radius:50%;background:rgba(0,0,0,0.28);border:none;color:var(--md-on-surface,#E6E1E5);display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation;pointer-events:auto;text-decoration:none;backdrop-filter:blur(6px)}.m3-card-top-bar-btn svg{width:20px;height:20px;fill:currentColor}.m3-card-top-bar-btn:active{background:rgba(0,0,0,0.5)}.m3-card-snackbar{position:fixed;bottom:calc(var(--card-dock-collapsed) + 20px);left:50%;transform:translate(-50%,16px);background:var(--md-surface-container-high,#2B2B2B);color:var(--md-on-surface,#E6E1E5);font-size:calc(var(--m3-font-scale,1)*13.5px);padding:10px 18px;border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,0.55);z-index:9995;opacity:0;transition:opacity 0.22s ease,transform 0.22s ease;pointer-events:none;white-space:nowrap}.m3-card-snackbar.visible{opacity:1;transform:translate(-50%,0)}.m3-card-special-badges{display:flex;flex-wrap:wrap;gap:6px}.m3-card-badge{display:inline-flex;align-items:center;gap:4px;border-radius:8px;padding:3px 8px;font-size:calc(var(--m3-font-scale,1)*11.5px);font-weight:600;width:fit-content}.m3-card-badge-hot{background-color:rgba(255,138,101,0.16);color:#FF8A65;border:1px solid rgba(255,138,101,0.35)}.m3-card-badge-award{background-color:rgba(255,193,7,0.12);color:#FFC107;border:1px solid rgba(255,193,7,0.3)}.m3-card-hero{position:relative;padding:2px 0 8px}.m3-card-hero-content{display:flex;gap:16px}.m3-card-cover{width:105px;height:155px;border-radius:12px;overflow:hidden;flex-shrink:0;box-shadow:0 10px 24px rgba(0,0,0,0.7);border:1px solid rgba(255,255,255,0.1);background:var(--md-surface-container,#1B1B1B)}.m3-card-cover img{width:100%;height:100%;object-fit:cover;display:block}.m3-card-cover.is-placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:linear-gradient(150deg,var(--md-surface-container-high,#2B2B2B),rgba(208,188,255,0.18));color:var(--md-primary,#D0BCFF)}.m3-card-cover.is-placeholder svg{width:40px;height:40px;fill:currentColor;opacity:0.85}.m3-card-cover-monogram{font-size:calc(var(--m3-font-scale,1)*26px);font-weight:700;line-height:1;color:var(--md-on-surface,#E6E1E5);opacity:0.9}.m3-card-title-col{display:flex;flex-direction:column;gap:12px;min-width:0;justify-content:center}.m3-card-work-title{font-size:calc(var(--m3-font-scale,1)*22px);font-weight:700;line-height:1.25;margin:0;overflow-wrap:break-word}.m3-card-creators{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0}.m3-card-creator-chip{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,0.06);border-radius:9999px;padding:3px 10px 3px 3px;text-decoration:none;color:inherit}.m3-card-creator-chip:active{opacity:0.8}.m3-card-creator-avatar{width:24px;height:24px;border-radius:50%;object-fit:cover;flex-shrink:0}.m3-card-creator-avatar.is-fallback{background:linear-gradient(135deg,var(--md-primary,#D0BCFF),var(--md-surface-container-high,#2B2B2B))}.m3-card-creator-name{font-size:calc(var(--m3-font-scale,1)*12.5px);font-weight:500;color:var(--md-on-surface,#E6E1E5);white-space:nowrap}.m3-card-creator-role{font-size:calc(var(--m3-font-scale,1)*10.5px);font-weight:600;color:var(--md-primary,#D0BCFF);background:rgba(208,188,255,0.12);border-radius:6px;padding:1px 5px;white-space:nowrap}.m3-card-metadata{background:var(--md-surface-container,#1B1B1B);border-radius:16px;padding:14px 16px;display:grid;grid-template-columns:100px 1fr;row-gap:8px;column-gap:12px;font-size:calc(var(--m3-font-scale,1)*13.5px);border:1px solid rgba(255,255,255,0.04)}.m3-card-meta-key{color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-meta-val{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.m3-card-meta-val.is-truncated{cursor:pointer;touch-action:manipulation}.m3-card-meta-val.is-truncated::after{content:'';display:inline-block;width:12px;height:12px;margin-left:4px;vertical-align:-1px;flex-shrink:0;color:var(--md-on-surface-variant,#9E9E9E);background:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%239E9E9E'%3E%3Cpath d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") center / contain no-repeat}.m3-card-meta-val.expanded{white-space:normal;text-overflow:clip;overflow-wrap:break-word}.m3-card-meta-val.expanded::after{transform:rotate(180deg)}.m3-card-section{display:flex;flex-direction:column}.m3-card-section-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}.m3-card-section-title{font-size:calc(var(--m3-font-scale,1)*15px);font-weight:600}.m3-card-link-action{background:none;border:none;color:var(--md-primary,#D0BCFF);font-size:calc(var(--m3-font-scale,1)*13px);font-weight:600;cursor:pointer;padding:4px 0}.m3-card-description-text{font-size:calc(var(--m3-font-scale,1)*14px);line-height:1.5;color:var(--md-on-surface,#E6E1E5);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.m3-card-description-text.expanded{-webkit-line-clamp:unset;display:block}.m3-card-description-text p{margin:0 0 8px 0}.m3-card-tags{display:flex;flex-wrap:wrap;gap:6px}.m3-card-tag{background:var(--md-surface-container,#1B1B1B);border:1px solid rgba(255,255,255,0.12);border-radius:8px;color:var(--md-on-surface,#E6E1E5);padding:5px 10px;font-size:calc(var(--m3-font-scale,1)*12.5px);user-select:none;-webkit-user-select:none;text-decoration:none;display:inline-block}.m3-card-tag.is-adult-tag{border:1px solid rgba(255,180,171,0.6);background-color:rgba(255,80,80,0.06);color:#FFB4AB}.m3-card-tag.is-hidden-tag{filter:blur(4px);cursor:pointer;touch-action:manipulation}.m3-card-tag.is-spoiler-revealed{background:#1A2A1A;border-color:#2A4A2A;color:#80C080}.m3-card-dock-scrim{position:fixed;inset:0;background:rgba(0,0,0,0.65);z-index:9990;opacity:0;pointer-events:none;transition:opacity 0.3s}.m3-card-dock-scrim.visible{opacity:1;pointer-events:auto}.m3-card-dock{position:fixed;bottom:0;left:0;right:0;height:var(--card-dock-collapsed);background:var(--md-surface-container,#1B1B1B);border-radius:20px 20px 0 0;box-shadow:0 -8px 32px rgba(0,0,0,0.7);z-index:9991;display:flex;flex-direction:column;transition:height 0.35s cubic-bezier(0.2,0,0,1);padding-bottom:var(--sab);box-sizing:border-box;overflow:hidden !important}.m3-card-dock:not(.expanded):not(.is-dragging) .m3-card-dock-chapters,.m3-card-dock:not(.expanded):not(.is-dragging) .m3-card-dock-feedback,.m3-card-dock:not(.expanded):not(.is-dragging) .m3-card-dock-collections{display:none !important}.m3-card-dock.expanded{height:65vh}.m3-card-dock-handle{width:100%;height:16px;display:flex;justify-content:center;align-items:center;cursor:pointer;flex-shrink:0;touch-action:none}.m3-card-dock-drag-pill{width:36px;height:4px;border-radius:2px;background:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-controls{min-height:54px;display:flex;align-items:center;justify-content:space-between;padding:0 16px 6px;flex-shrink:0;box-sizing:border-box;touch-action:none;flex-wrap:wrap}.m3-card-dock-btn-group{display:flex;gap:8px}.m3-card-dock-icon-btn{width:40px;height:40px;border-radius:50%;background:none;border:none;color:var(--md-on-surface,#E6E1E5);display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation}.m3-card-dock-icon-btn svg{width:22px;height:22px;fill:currentColor}.m3-card-dock-icon-btn:active{background:var(--md-surface-container-high,#2B2B2B)}.m3-card-dock-icon-btn.is-active-tab{background:var(--md-surface-container-high,#2B2B2B)}.m3-card-dock-tab-badge{position:absolute;top:2px;right:2px;min-width:15px;height:15px;border-radius:9999px;background:var(--md-primary,#D0BCFF);color:#121212;font-size:calc(var(--m3-font-scale,1)*10px);font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 3px}.m3-card-dock-icon-btn{position:relative}.m3-card-dock-icon-btn[disabled]{opacity:0.35;cursor:default}.m3-card-dock-read-pill{background:var(--md-primary,#D0BCFF);color:#121212;border-radius:9999px;padding:8px 16px;font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;border:none;cursor:pointer;text-decoration:none;touch-action:manipulation;display:inline-flex;align-items:center;gap:4px}.m3-card-dock-read-pill:active{filter:brightness(1.1)}.m3-card-dock-read-action-pill{background:var(--md-surface-container-high,#2B2B2B);color:var(--md-on-surface,#E6E1E5);border:1px solid rgba(255,255,255,0.14);border-radius:9999px;padding:6px 14px;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;cursor:pointer;touch-action:manipulation;display:inline-flex;align-items:center;gap:6px;margin-top:6px;width:100%;justify-content:center}.m3-card-dock-read-action-pill:active{opacity:0.7}.m3-card-dock-read-action-pill svg{width:16px;height:16px;flex-shrink:0}.m3-card-dock-chapters{flex:1;overflow-y:auto;padding:6px 16px 12px;display:flex;flex-direction:column}.m3-card-dock-chapter{padding:12px 4px;border-radius:6px;text-decoration:none;color:inherit;display:flex;flex-direction:column;gap:4px;touch-action:manipulation}.m3-card-dock-chapter:active{background:var(--md-surface-container-high,#2B2B2B)}.m3-card-dock-chapter.is-resume{background:var(--md-primary-container,#4F378B)}.m3-card-dock-chapter.is-resume:active{background:var(--md-primary-container,#4F378B)}.m3-card-dock-chapter-title{font-size:calc(var(--m3-font-scale,1)*14px);font-weight:500;color:var(--md-on-surface,#E6E1E5)}.m3-card-dock-chapter.is-resume .m3-card-dock-chapter-title,.m3-card-dock-chapter.is-resume .m3-card-dock-chapter-info{color:var(--md-on-primary-container,#EADDFF)}.m3-card-dock-chapter-info{font-size:calc(var(--m3-font-scale,1)*12px);color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-chapters-empty{padding:16px 4px;font-size:calc(var(--m3-font-scale,1)*13px);color:var(--md-on-surface-variant,#9E9E9E);text-align:center}.m3-card-dock-feedback{flex:1;overflow-y:auto;padding:6px 16px 12px;display:none;flex-direction:column;gap:12px}.m3-card-dock.tab-feedback .m3-card-dock-feedback{display:flex}.m3-card-dock.tab-feedback .m3-card-dock-chapters{display:none}.m3-card-dock-feedback-stats{display:flex !important;flex-wrap:nowrap !important;gap:6px !important;width:100% !important}.m3-card-dock-feedback-capsule{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:1 1 0 !important;min-width:0 !important;background:var(--md-surface-container-high,#2B2B2B);border:1px solid rgba(255,255,255,0.14);border-radius:9999px;padding:5px 8px}.m3-card-dock-feedback-capsule.is-interactive{cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}.m3-card-dock-feedback-capsule.is-interactive:active{opacity:0.7}.m3-card-dock-feedback-capsule-icon{display:inline-flex;flex-shrink:0;color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-feedback-capsule-icon svg{width:14px;height:14px;fill:currentColor}.m3-card-dock-feedback-capsule-value{font-size:calc(var(--m3-font-scale,1)*13px);font-weight:700;color:var(--md-on-surface,#E6E1E5)}.m3-card-dock-feedback-capsule.is-active{border-color:var(--md-primary,#D0BCFF)}.m3-card-dock-feedback-capsule.is-active .m3-card-dock-feedback-capsule-icon{color:var(--md-primary,#D0BCFF)}.m3-card-dock-feedback-awards{display:flex;flex-direction:column}.m3-card-dock-comments-header{display:flex;align-items:center;gap:10px;padding-top:4px}.m3-card-dock-comments-header::before{content:'';flex:1;height:1px;background:rgba(255,255,255,0.08)}.m3-card-dock-comments-title{font-size:calc(var(--m3-font-scale,1)*13px);font-weight:600;color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-comments-list{display:flex;flex-direction:column;gap:10px;min-height:40px}.m3-card-dock-comment{display:flex;flex-direction:column;gap:6px;background:rgba(255,255,255,0.04);border-radius:12px;padding:10px 12px}.m3-card-dock-comment-header{display:flex;align-items:center;gap:8px}.m3-card-dock-comment-avatar{width:26px;height:26px;border-radius:50%;object-fit:cover;flex-shrink:0}.m3-card-dock-comment-avatar.is-fallback{background:linear-gradient(135deg,var(--md-primary,#D0BCFF),var(--md-surface-container-high,#2B2B2B))}.m3-card-dock-comment-meta{display:flex;flex-direction:column;min-width:0}.m3-card-dock-comment-author{font-size:calc(var(--m3-font-scale,1)*13px);font-weight:600;color:var(--md-on-surface,#E6E1E5);text-decoration:none}a.m3-card-dock-comment-author:active{opacity:0.75}.m3-card-dock-comment-date{font-size:calc(var(--m3-font-scale,1)*11px);color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-comment-body{font-size:calc(var(--m3-font-scale,1)*13px);line-height:1.5;color:var(--md-on-surface,#E6E1E5);word-break:break-word;overflow-wrap:break-word}.m3-card-dock-comment-body p{margin:0 0 6px 0}.m3-card-dock-comment-body p:last-child{margin-bottom:0}.m3-card-dock-award{display:flex;gap:10px;padding:12px 4px;border-radius:6px}.m3-card-dock-award-icon{display:inline-flex;flex-shrink:0;color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-award-icon svg{width:20px;height:20px;fill:currentColor}.m3-card-dock-award-body{display:flex;flex-direction:column;gap:2px;min-width:0}.m3-card-dock-award-title{font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;color:var(--md-on-surface,#E6E1E5);word-break:break-word}.m3-card-dock-award-giver{font-size:calc(var(--m3-font-scale,1)*12px);color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-award-comment{font-size:calc(var(--m3-font-scale,1)*12.5px);font-style:italic;line-height:1.4;color:var(--md-on-surface-variant,#9E9E9E);word-break:break-word}.m3-card-dock-reward-btn{margin:10px 4px 4px;align-self:center;display:inline-flex;align-items:center;gap:6px;background:var(--md-primary,#D0BCFF);color:#121212;border-radius:9999px;padding:9px 22px;font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;border:none;cursor:pointer;text-decoration:none;touch-action:manipulation}.m3-card-dock-reward-btn svg{width:16px;height:16px;fill:currentColor}.m3-card-dock-reward-btn:active{filter:brightness(1.1)}.m3-card-notes-text{font-size:calc(var(--m3-font-scale,1)*13.5px);line-height:1.5;color:var(--md-on-surface,#E6E1E5);padding:8px 0}.m3-card-dedication{border-left:3px solid var(--md-primary,#D0BCFF);padding-left:12px}.m3-card-dedication-text{margin:0;font-size:calc(var(--m3-font-scale,1)*14px);line-height:1.5;font-style:italic;color:var(--md-on-surface,#E6E1E5)}.m3-card-promo{border:1px solid rgba(255,193,7,0.4);background:rgba(255,193,7,0.05);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}.m3-card-promo-badge{align-self:flex-start;font-size:calc(var(--m3-font-scale,1)*10.5px);font-weight:700;letter-spacing:0.06em;color:#FFC107;background:rgba(255,193,7,0.14);border-radius:6px;padding:2px 7px}.m3-card-promo-text{font-size:calc(var(--m3-font-scale,1)*13.5px);line-height:1.5;font-style:italic;color:var(--md-on-surface,#E6E1E5)}.m3-card-promo-text p{margin:0}.m3-card-promo-carousel-wrap{display:flex;flex-direction:column;gap:8px;width:100%}.m3-card-promo-carousel{display:flex;gap:12px;overflow-x:auto;padding:4px 2px 10px 2px;scroll-snap-type:x mandatory;scrollbar-width:none;-webkit-overflow-scrolling:touch}.m3-card-promo-carousel::-webkit-scrollbar{display:none}.m3-card-promo-item{flex:0 0 100px;width:100px;max-width:100px;min-width:0;overflow:hidden;display:flex;flex-direction:column;gap:6px;text-decoration:none;color:var(--md-on-surface,#E6E1E5);scroll-snap-align:start}.m3-card-promo-cover-wrap{position:relative;width:100px;height:145px;flex-shrink:0}.m3-card-promo-cover{width:100px;height:145px;border-radius:10px;object-fit:cover;background:var(--md-surface-container,#1B1B1B);box-shadow:0 4px 12px rgba(0,0,0,0.5);display:block}.m3-card-promo-cover.is-placeholder{background:linear-gradient(150deg,var(--md-surface-container-high,#2B2B2B),rgba(208,188,255,0.18))}.m3-card-promo-direction{position:absolute;top:6px;left:6px;width:8px;height:8px;border-radius:50%;box-shadow:0 1px 3px rgba(0,0,0,0.6)}.m3-card-promo-direction.direction-slash{background:#7C9CFF}.m3-card-promo-direction.direction-het{background:#FF8A65}.m3-card-promo-direction.direction-gen{background:#81C784}.m3-card-promo-direction.direction-femslash{background:#F06292}.m3-card-promo-direction.direction-mixed{background:#FFD54F}.m3-card-promo-title{font-size:calc(var(--m3-font-scale,1)*12.5px);font-weight:600;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.m3-card-promo-fandom{display:block;width:100%;max-width:100%;min-width:0;font-size:calc(var(--m3-font-scale,1)*11px);color:var(--md-on-surface-variant,#9E9E9E);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.m3-card-dock-collections{flex:1;overflow-y:auto;padding:16px;display:none;flex-direction:column;gap:12px}.m3-card-dock.tab-collections .m3-card-dock-collections{display:flex}.m3-card-dock.tab-collections .m3-card-dock-chapters,.m3-card-dock.tab-collections .m3-card-dock-feedback{display:none}.m3-card-dock-add-collection-btn{align-self:center;background:var(--md-primary,#D0BCFF);color:#121212;border-radius:9999px;padding:9px 22px;font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;border:none;cursor:pointer;touch-action:manipulation}.m3-card-dock-add-collection-btn:active{filter:brightness(1.1)}.m3-card-dock-collections-list{display:flex;flex-direction:column;min-height:60px}.m3-card-dock-collections-loading{padding:20px 4px;font-size:calc(var(--m3-font-scale,1)*13px);color:var(--md-on-surface-variant,#9E9E9E);text-align:center}.m3-card-dock-collection-item{display:flex;flex-direction:column;gap:4px;padding:12px 4px;border-bottom:1px solid rgba(255,255,255,0.06)}.m3-card-dock-collection-item:last-child{border-bottom:none}.m3-card-dock-collection-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;text-decoration:none;color:inherit;touch-action:manipulation}.m3-card-dock-collection-row:active{opacity:0.75}.m3-card-dock-collection-title{font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;color:var(--md-on-surface,#E6E1E5);word-break:break-word}.m3-card-dock-collection-count{display:inline-flex;align-items:center;gap:4px;font-size:calc(var(--m3-font-scale,1)*12px);color:var(--md-on-surface-variant,#9E9E9E);white-space:nowrap;flex-shrink:0}.m3-card-dock-collection-count svg{width:13px;height:13px;fill:currentColor}.m3-card-dock-collection-author{display:inline-flex;align-items:center;gap:6px;text-decoration:none;color:inherit;align-self:flex-start;border-radius:9999px;padding:2px 8px 2px 2px;touch-action:manipulation}.m3-card-dock-collection-author:active{opacity:0.75}.m3-card-dock-collection-avatar{width:20px;height:20px;border-radius:50%;object-fit:cover;flex-shrink:0}.m3-card-dock-collection-avatar.is-fallback{background:linear-gradient(135deg,var(--md-primary,#D0BCFF),var(--md-surface-container-high,#2B2B2B))}.m3-card-dock-collection-author-name{font-size:calc(var(--m3-font-scale,1)*12px);font-weight:500;color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-collection-desc{font-size:calc(var(--m3-font-scale,1)*12.5px);line-height:1.4;color:var(--md-on-surface-variant,#9E9E9E);font-style:italic;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.m3-ch-progress-wrap{position:relative;flex:0 0 24px;width:24px;height:24px;display:flex;align-items:center;justify-content:center;flex-shrink:0}.m3-ch-progress-svg{width:24px;height:24px;transform:rotate(-90deg);display:block}.m3-ch-progress-track{stroke:rgba(255,255,255,0.18);fill:none;stroke-width:3.2}.m3-ch-progress-fill{stroke:var(--md-primary,#D0BCFF);fill:none;stroke-width:3.2;stroke-linecap:round;transition:stroke-dashoffset 0.25s ease}.m3-ch-progress-completed{stroke:var(--md-primary,#D0BCFF);fill:none;stroke-width:3.2}.m3-ch-progress-wrap.is-clearable{cursor:pointer;border-radius:50%}.m3-ch-progress-wrap.is-clearable:focus-visible{outline:2px solid var(--md-primary,#D0BCFF);outline-offset:2px}.m3-ch-progress-clear{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;color:var(--md-on-surface,#E6E0E9);transition:opacity 0.15s ease}.m3-ch-progress-clear svg{width:15px;height:15px;display:block}.m3-ch-progress-wrap.is-clearable:hover .m3-ch-progress-svg,.m3-ch-progress-wrap.is-clearable:focus-visible .m3-ch-progress-svg{opacity:0.2}.m3-ch-progress-wrap.is-clearable:hover .m3-ch-progress-clear,.m3-ch-progress-wrap.is-clearable:focus-visible .m3-ch-progress-clear,.m3-ch-progress-wrap.is-clearable.is-armed .m3-ch-progress-clear{opacity:1;pointer-events:auto}.m3-ch-progress-wrap.is-clearable.is-armed .m3-ch-progress-svg{opacity:0.2}.m3-resume-banner{display:flex;align-items:center;gap:4px;padding:6px 6px 6px 14px;border-radius:9999px;background-color:#202020;color:var(--md-on-surface);box-shadow:0 6px 20px rgba(0,0,0,0.75);box-sizing:border-box}.m3-resume-banner-reader{position:fixed;right:max(20px,var(--sar));bottom:max(92px,calc(84px + var(--sab)));z-index:9985;max-width:calc(100vw - 40px)}.m3-resume-banner-card{margin:8px 16px 0;max-width:100%}.m3-resume-banner-action{display:inline-flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;padding:6px 0;border:none;background:none;color:inherit;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;font-family:inherit;cursor:pointer;text-align:left}.m3-resume-banner-action svg{width:18px;height:18px;flex-shrink:0;fill:currentColor}.m3-resume-banner-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.m3-resume-banner-close{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:32px;height:32px;padding:0;border:none;border-radius:50%;background:none;color:var(--md-on-surface-variant);cursor:pointer;transition:background-color 0.15s,color 0.15s}.m3-resume-banner-close svg{width:18px;height:18px;fill:currentColor}.m3-resume-banner-close:hover{background-color:rgba(255,255,255,0.08);color:var(--md-on-surface)}.m3-resume-banner-close:focus-visible,.m3-resume-banner-action:focus-visible{outline:2px solid var(--md-primary,#D0BCFF);outline-offset:2px;border-radius:9999px}.m3-dialog-helper-text{font-size:calc(var(--m3-font-scale,1)*11.5px);line-height:1.4;color:var(--md-on-surface-variant,#9E9E9E);margin:0}.m3-standard-btn.disabled{pointer-events:none;opacity:0.38}.m3-tap-zones-dialog{max-width:360px;width:100%}.m3-tap-zones-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%}.m3-zone-card{background-color:#1A1A1A;border:1px solid #333333;border-radius:14px;padding:8px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;user-select:none;touch-action:manipulation;transition:border-color 0.15s,background-color 0.15s}.m3-zone-card:hover,.m3-zone-card:focus-visible{background-color:rgba(255,255,255,0.05);outline:none}.m3-zone-card.is-selected{border-color:var(--md-primary,#D0BCFF);background-color:rgba(208,188,255,0.08)}.m3-zone-schematic{width:100%;height:52px;border-radius:6px;overflow:hidden;display:flex;border:1px solid rgba(255,255,255,0.12)}.m3-zone-col{display:flex;align-items:center;justify-content:center;font-size:calc(var(--m3-font-scale,1)*10px);font-weight:700;line-height:1;text-transform:uppercase;overflow:hidden;white-space:nowrap}.m3-zone-col.prev{background-color:rgba(255,255,255,0.07);color:var(--md-on-surface-variant,#9E9E9E)}.m3-zone-col.next{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF)}.m3-zone-col.menu{background-color:rgba(255,255,255,0.15);color:var(--md-primary,#D0BCFF)}.m3-zone-name{font-size:calc(var(--m3-font-scale,1)*12.5px);font-weight:600;color:var(--md-on-surface,#E6E1E5)}.m3-zone-card.is-selected .m3-zone-name{color:var(--md-primary,#D0BCFF)}.dark-theme,.dark-theme[data-v-60e7ba6e],.dark-theme[data-v-aecb2001],.dark-theme[data-v-b6a3bbec]{--primary-0:#1E1E2E !important;--primary-1:#252535 !important;--primary-2:#141414 !important;--primary-3:#1A1A2A !important;--primary-4:#2B2640 !important;--primary-light:#1A1A2A !important;--content-box-background:#1E1E2E !important;--night-background-secondary-color:#1E1E2E !important;--gray-lighter-color:#2A2A3E !important;--gray-light-color:#3A3A4A !important}.dark-theme .btn-default,.dark-theme a.btn-default{background-color:#252535 !important;color:#CAC4D0 !important;border-color:rgba(255,255,255,0.12) !important}.dark-theme .btn-default:hover,.dark-theme a.btn-default:hover,.dark-theme .btn-default:focus,.dark-theme a.btn-default:focus{background-color:#2B2640 !important;color:#E6E1E5 !important}.dark-theme .btn-default.active,.dark-theme a.btn-default.active{background-color:#3D3553 !important;color:#E6E1E5 !important}.dark-theme .btn-default:hover svg,.dark-theme .btn-default:focus svg,.dark-theme .btn-default.active svg,.dark-theme a.btn-default:hover svg,.dark-theme a.btn-default:focus svg,.dark-theme a.btn-default.active svg{color:#E6E1E5 !important}.dark-theme .btn-primary:hover,.dark-theme .btn-primary:focus,.dark-theme .btn-primary:active,.dark-theme a.btn-primary:hover,.dark-theme a.btn-primary:focus,.dark-theme a.btn-primary:active{background-color:#3D3553 !important;border-color:#3D3553 !important}.dark-theme .wheel-of-fortune-modal-frame.dialog-frame-root{--back-main:#1E1E2E !important}.dark-theme .dialog-frame-root:not(.wheel-of-fortune-modal-frame){background-color:#252535 !important}.dark-theme .modal-content{background-color:#252535 !important;filter:none !important;color:#CAC4D0 !important}.dark-theme .modal-header{border-bottom-color:rgba(255,255,255,0.1) !important}.dark-theme .modal-footer{border-top-color:rgba(255,255,255,0.1) !important}.dark-theme .modal-title{color:#E6E1E5 !important}.dark-theme .modal input:not([type=button],[type=submit],[type=reset]),.dark-theme .modal select,.dark-theme .modal textarea{filter:none !important;background-color:#1E1E2E !important;color:#CAC4D0 !important;border-color:rgba(255,255,255,0.15) !important}.dark-theme .modal .v-select:not(.common-select){filter:none !important}.dark-theme .collection-button:not(:disabled):hover{background-color:#32324A !important}`;
+    style.textContent = `:root{--m3-font-scale:1;--reader-font-size:19px;--reader-line-height:1.85;--reader-font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;--reader-text-align:justify;--reader-hyphens:none;--reader-bg:#141414;--reader-text:#E0E0E0;--md-surface:#000000;--md-surface-container:#1B1B1B;--md-surface-container-high:#2B2B2B;--md-primary:#D0BCFF;--md-primary-container:#4F378B;--md-on-primary-container:#EADDFF;--md-on-surface:#E6E1E5;--md-on-surface-variant:#9E9E9E;--md-error:#FFB4AB;--sat:env(safe-area-inset-top,0px);--sab:max(24px,env(safe-area-inset-bottom,0px));--sal:max(20px,env(safe-area-inset-left,0px));--sar:max(20px,env(safe-area-inset-right,0px))}html,body{background-color:var(--reader-bg) !important;background:var(--reader-bg) !important;margin:0 !important;padding:0 !important;width:100% !important;min-height:100vh !important;color:var(--reader-text) !important;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif !important;-webkit-font-smoothing:antialiased !important;-webkit-tap-highlight-color:transparent !important;overflow-x:hidden !important}#clean-reader-container{display:block;width:100%;max-width:820px;min-height:100vh;margin:0 auto;box-sizing:border-box;overflow-x:hidden;background-color:var(--reader-bg);color:var(--reader-text);padding:var(--sat) max(20px,var(--sar)) max(110px,calc(90px + var(--sab))) max(20px,var(--sal));transition:opacity 0.2s ease}.fanfic-text-promo,.fanfic-text-promo-actions,.js-text-insert,.fb-ad-slot,.js-fb-ad-slot,.open-in-reader,.js-collapsible,.global-banner-2,iframe,app-install-ads{display:none !important}.m3-card{background:transparent !important;padding:6px 10px 18px 10px !important;margin:0 0 16px 0 !important;text-align:center !important;break-inside:avoid !important;page-break-inside:avoid !important;-webkit-column-break-inside:avoid !important;width:100% !important;box-sizing:border-box !important}.m3-fic-title{font-size:calc(var(--m3-font-scale,1)*13px) !important;font-weight:500 !important;color:var(--md-primary,#D0BCFF) !important;letter-spacing:0.2px !important;margin-bottom:6px !important;text-transform:uppercase !important;text-align:center !important;line-height:1.4 !important}.m3-part-title{font-size:calc(var(--m3-font-scale,1)*26px) !important;font-weight:700 !important;color:var(--reader-text) !important;margin:0 0 6px 0 !important;font-family:var(--reader-font-family) !important;text-align:center !important;line-height:1.3 !important}.m3-part-date{font-size:calc(var(--m3-font-scale,1)*12px) !important;color:var(--md-on-surface-variant,#9E9E9E) !important;text-align:center !important;line-height:1.4 !important}#clean-reader-container #content{background:transparent !important;font-family:var(--reader-font-family) !important;font-size:var(--reader-font-size) !important;line-height:var(--reader-line-height) !important;text-align:var(--reader-text-align) !important;text-justify:inter-word !important;hyphens:var(--reader-hyphens) !important;-webkit-hyphens:var(--reader-hyphens) !important;letter-spacing:0.01em !important;color:var(--reader-text) !important;word-break:break-word !important;white-space:pre-wrap !important;overflow-wrap:break-word !important;padding:6px 2px !important;user-select:text !important;-webkit-user-select:text !important}#clean-reader-container #content :is(p,span,div,a,b,strong,i,em,u,s,strike,sub,sup,li,td,th,.part-text):not(.m3-card,.m3-card *,.part-footnote,.footnote-link){font-size:inherit !important;line-height:inherit !important;font-family:inherit !important;color:inherit !important;hyphens:inherit !important;-webkit-hyphens:inherit !important}#clean-reader-container #content a,#clean-reader-container #content .part-footnote,#clean-reader-container #content .footnote-link{color:var(--md-primary,#D0BCFF) !important;text-decoration:underline !important;cursor:pointer !important}#clean-reader-container #content .part-footnote,#clean-reader-container #content .footnote-link{display:inline-block !important;min-width:28px !important;min-height:28px !important;padding:4px 6px !important;vertical-align:middle !important;line-height:1.2 !important;border-radius:4px !important;font-size:calc(var(--m3-font-scale,1)*13px) !important;font-weight:600 !important;touch-action:manipulation !important}#clean-reader-container #content blockquote{background-color:var(--md-surface-container,#1B1B1B) !important;border-left:3px solid var(--md-primary-container,#4F378B) !important;padding:10px 16px !important;margin:14px 0 !important;border-radius:4px !important;font-size:inherit !important;line-height:inherit !important}#clean-reader-container #content :is(img,picture,svg,table,video){max-width:100% !important;height:auto !important;break-inside:avoid !important;page-break-inside:avoid !important;-webkit-column-break-inside:avoid !important;box-sizing:border-box !important}body.is-paged-mode{overflow:hidden !important;height:100vh !important;height:100dvh !important;width:100vw !important}body.is-paged-mode #clean-reader-container{height:100vh !important;height:100dvh !important;max-height:100vh !important;max-height:100dvh !important;width:100vw !important;max-width:100vw !important;overflow:hidden !important;padding:var(--sat) var(--sar) var(--sab) var(--sal) !important;display:flex !important;flex-direction:column !important}body.is-paged-mode #clean-reader-container #content,body.is-paged-mode #content{flex:1 1 0px !important;width:100% !important;height:100% !important;min-height:0 !important;box-sizing:border-box !important;column-width:calc(100vw - var(--sal) - var(--sar)) !important;column-gap:0px !important;column-fill:auto !important;overflow-x:scroll !important;overflow-y:hidden !important;scroll-snap-type:none !important;scrollbar-width:none !important;padding:0 !important;margin:0 !important;word-break:break-word !important;overflow-wrap:break-word !important}body.is-paged-mode #clean-reader-container #content::-webkit-scrollbar,body.is-paged-mode #content::-webkit-scrollbar{display:none !important}body.is-paged-mode .m3-paged-touch-zones{touch-action:none !important}body.is-paged-mode .m3-fab{display:none !important}.m3-paged-touch-zones{position:fixed;inset:0;display:none;z-index:9980;pointer-events:auto;user-select:none;-webkit-user-select:none}body.is-paged-mode .m3-paged-touch-zones{display:block}.m3-bottom-sheet-scrim{position:fixed;inset:0;background-color:rgba(0,0,0,0.6);opacity:0;visibility:hidden;z-index:9998;transition:opacity 0.24s cubic-bezier(0.2,0,0,1),visibility 0.24s;touch-action:none;pointer-events:none}.m3-bottom-sheet-scrim.open{opacity:1;visibility:visible;pointer-events:auto}.m3-bottom-sheet{position:fixed;left:0;right:0;bottom:0;background-color:#1E1E1E;color:var(--md-on-surface);border-radius:28px 28px 0 0;z-index:9999;padding:0 16px max(16px,env(safe-area-inset-bottom,16px)) 16px;box-shadow:0 -4px 24px rgba(0,0,0,0.6);transform:translateY(105%);transition:transform 0.28s cubic-bezier(0.2,0,0,1),background-color 0.2s cubic-bezier(0.2,0,0,1),box-shadow 0.2s cubic-bezier(0.2,0,0,1);box-sizing:border-box;display:flex;flex-direction:column;max-height:90vh;pointer-events:none;touch-action:none}.m3-bottom-sheet.open{transform:translateY(0);pointer-events:auto;touch-action:pan-y}.m3-drag-handle-bar{width:100%;height:32px;display:flex;align-items:center;justify-content:center;cursor:grab;touch-action:none;flex-shrink:0;transition:opacity 0.2s cubic-bezier(0.2,0,0,1)}.m3-drag-handle{width:32px;height:4px;background-color:#555555;border-radius:2px}.m3-sheet-content{display:flex;flex-direction:column;gap:12px;width:100%;flex:1;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch}.m3-sheet-content > .m3-connected-group,.m3-sheet-content > .m3-toolbar-auto-grid{transition:opacity 0.2s cubic-bezier(0.2,0,0,1)}body.is-scrubbing .m3-bottom-sheet-scrim{opacity:0 !important;pointer-events:none !important}body.is-scrubbing .m3-bottom-sheet{background-color:transparent !important;box-shadow:none !important}body.is-scrubbing .m3-drag-handle-bar,body.is-scrubbing .m3-sheet-content > .m3-connected-group,body.is-scrubbing .m3-sheet-content > .m3-toolbar-auto-grid{opacity:0 !important;pointer-events:none !important}.m3-scrubber-dock{position:relative;width:100%;height:50px;background-color:#202020;border-radius:9999px;display:flex;align-items:center;padding:0 18px;box-sizing:border-box;box-shadow:0 4px 16px rgba(0,0,0,0.5);margin-bottom:4px}.m3-slider-track-wrap{position:relative;width:100%;height:28px;display:flex;align-items:center;touch-action:none}.m3-slider-track{position:relative;width:100%;height:12px;background-color:#3C3C3C;border-radius:9999px;overflow:hidden}.m3-slider-active-fill{position:absolute;top:0;left:0;bottom:0;width:0%;background-color:#FFFFFF;border-radius:9999px 0 0 9999px !important;pointer-events:none}.m3-slider-thumb-line{position:absolute;top:50%;left:0%;width:4px;height:24px;background-color:#FFFFFF;border-radius:2px;transform:translate(-50%,-50%);z-index:4;pointer-events:none}.m3-slider-ticks{position:absolute;inset:0;pointer-events:none;mix-blend-mode:difference;z-index:2}.m3-slider-tick{position:absolute;top:50%;width:4px;height:4px;border-radius:50%;background-color:#FFFFFF;transform:translate(-50%,-50%)}.m3-slider-bubble{position:absolute;bottom:40px;left:0%;transform:translateX(-50%) scale(0.85);background-color:#FFFFFF;color:#000000;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:700;height:30px;min-width:32px;padding:0 8px;border-radius:9999px;display:flex;align-items:center;justify-content:center;box-shadow:0 4px 14px rgba(0,0,0,0.6);pointer-events:none;z-index:10;opacity:0;transition:opacity 0.15s,transform 0.15s;box-sizing:border-box;white-space:nowrap}.m3-slider-bubble.visible{opacity:1;transform:translateX(-50%) scale(1)}.m3-slider-native-input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer;z-index:5;margin:0}.m3-fab{position:fixed;right:max(20px,var(--sar));bottom:max(24px,calc(16px + var(--sab)));z-index:9990;width:56px;height:56px;border-radius:16px;background-color:var(--md-surface-container-high,#2B2B2B);color:var(--md-on-surface,#E6E1E5);border:none;box-shadow:0 4px 18px rgba(0,0,0,0.65);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;transition:transform 0.2s cubic-bezier(0.2,0,0,1),background-color 0.15s;touch-action:manipulation}.m3-fab:active,.m3-fab:focus-visible{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF);transform:scale(0.92);outline:none}.m3-fab svg{width:24px;height:24px;fill:currentColor}.m3-connected-group{display:flex;width:100%;gap:2px}.m3-connected-btn{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:44px;padding:0 10px;background-color:var(--md-surface-container-high,#2B2B2B);border:none;color:var(--md-on-surface,#E6E1E5);text-decoration:none;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;box-sizing:border-box;touch-action:manipulation;user-select:none;cursor:pointer;transition:background 0.15s}.m3-connected-btn:first-child{border-radius:9999px 4px 4px 9999px}.m3-connected-btn:not(:first-child):not(:last-child){border-radius:4px}.m3-connected-btn:last-child{border-radius:4px 9999px 9999px 4px}.m3-connected-btn:active,.m3-connected-btn:focus-visible{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF);outline:none}.m3-connected-btn.disabled{opacity:0.38;pointer-events:none}.m3-connected-btn.icon-only{flex:0 0 56px;padding:0}.m3-connected-btn svg,.m3-standard-btn svg,.m3-split-btn-trailing svg,.m3-pull-indicator svg{width:18px;height:18px;fill:currentColor;flex-shrink:0}.m3-toolbar-auto-grid{display:flex;flex-wrap:wrap;gap:8px;width:100%;justify-content:center;align-items:center}.m3-grid-item{flex:1 1 calc(50% - 4px);min-width:calc(50% - 4px);max-width:calc(50% - 4px);display:flex;justify-content:center;align-items:center;position:relative;box-sizing:border-box}.m3-grid-item.full-width{flex:1 1 100%;min-width:100%;max-width:100%}.m3-split-stepper,.m3-split-button-container{position:relative;display:inline-flex;align-items:center;gap:2px;height:40px;width:100%}.m3-split-stepper-btn{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:4px;height:100%;padding:0 8px;background-color:var(--md-surface-container-high,#2B2B2B);border:none;color:var(--md-on-surface,#E6E1E5);font-size:calc(var(--m3-font-scale,1)*13px);font-weight:700;cursor:pointer;user-select:none;touch-action:manipulation}.m3-split-stepper-btn:active,.m3-split-stepper-btn:focus-visible{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF);outline:none}.m3-split-stepper-btn.left{border-radius:9999px 4px 4px 9999px}.m3-split-stepper-btn.right{border-radius:4px 9999px 9999px 4px}.m3-split-stepper-icon{font-size:calc(var(--m3-font-scale,1)*16px);line-height:1;display:inline-block}.m3-split-stepper-val{flex:1.2;display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 6px;background-color:var(--md-surface-container-high,#2B2B2B);border-radius:4px;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;color:var(--md-on-surface,#E6E1E5);box-sizing:border-box;white-space:nowrap}.m3-split-btn-leading{flex:1;display:inline-flex;align-items:center;height:100%;padding:0 12px;background-color:var(--md-surface-container-high,#2B2B2B);border-radius:9999px 4px 4px 9999px;color:var(--md-on-surface,#E6E1E5);font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border:none;cursor:pointer;user-select:none;touch-action:manipulation;transition:background-color 0.15s;box-sizing:border-box}.m3-split-btn-leading:active,.m3-split-btn-leading:focus-visible{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF);outline:none}.m3-split-btn-trailing{display:inline-flex;align-items:center;justify-content:center;height:100%;padding:0 10px;background-color:var(--md-surface-container-high,#2B2B2B);border-radius:4px 9999px 9999px 4px;color:var(--md-on-surface,#E6E1E5);border:none;cursor:pointer;user-select:none;touch-action:manipulation;transition:background-color 0.15s;box-sizing:border-box}.m3-split-btn-trailing:active,.m3-split-btn-trailing:focus-visible{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF);outline:none}.m3-split-btn-trailing svg{width:18px;height:18px;fill:currentColor;flex-shrink:0;transform:rotate(0deg);transition:transform 0.25s cubic-bezier(0.2,0,0,1)}.m3-split-button-container.is-open .m3-split-btn-trailing svg{transform:rotate(180deg)}.m3-menu-dropdown{position:absolute;top:calc(100% + 4px);right:0;min-width:160px;max-width:240px;background-color:#282828;border-radius:16px;padding:6px 4px;box-shadow:0 8px 24px rgba(0,0,0,0.75);z-index:1000;display:flex;flex-direction:column;gap:2px;opacity:0;visibility:hidden;overflow:hidden;transform:scale(0.92);transform-origin:top right;transition:opacity 0.2s cubic-bezier(0.2,0,0,1),transform 0.2s cubic-bezier(0.2,0,0,1),visibility 0.2s;pointer-events:none;box-sizing:border-box}.m3-split-button-container.open-up .m3-menu-dropdown{top:auto;bottom:calc(100% + 4px);transform-origin:bottom right}.m3-split-button-container.is-open .m3-menu-dropdown{opacity:1;visibility:visible;transform:scale(1);pointer-events:auto}.m3-menu-item{display:flex;align-items:center;width:100%;min-height:40px;padding:8px 14px;border-radius:10px;border:none;background:transparent;color:var(--md-on-surface,#E6E1E5);font-size:calc(var(--m3-font-scale,1)*14px);font-weight:400;text-align:left;cursor:pointer;user-select:none;box-sizing:border-box;transition:background-color 0.15s;touch-action:manipulation}.m3-menu-item:hover,.m3-menu-item:focus-visible{background-color:rgba(255,255,255,0.08);outline:none}.m3-menu-item:active{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF)}.m3-menu-item.is-selected{background-color:rgba(255,255,255,0.14);font-weight:600;color:var(--md-primary,#D0BCFF)}.m3-standard-btn{width:100%;display:inline-flex;align-items:center;justify-content:center;gap:6px;height:40px;padding:0 14px;border-radius:9999px;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;cursor:pointer;user-select:none;border:none;background-color:var(--md-surface-container-high,#2B2B2B);color:var(--md-on-surface,#E6E1E5);transition:background-color 0.2s cubic-bezier(0.2,0,0,1);touch-action:manipulation;box-sizing:border-box}.m3-standard-btn.active{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF)}.m3-dialog-scrim{position:fixed;inset:0;background-color:rgba(0,0,0,0.7);z-index:10005;display:flex;align-items:center;justify-content:center;padding:16px;opacity:0;visibility:hidden;transition:opacity 0.2s cubic-bezier(0.2,0,0,1),visibility 0.2s;box-sizing:border-box}.m3-dialog-scrim.is-open{opacity:1;visibility:visible}.m3-dialog{background-color:#242424;border-radius:28px;padding:24px;width:100%;max-width:320px;box-shadow:0 12px 32px rgba(0,0,0,0.8);display:flex;flex-direction:column;gap:16px;transform:scale(0.92);transition:transform 0.2s cubic-bezier(0.2,0,0,1);box-sizing:border-box}.m3-dialog-scrim.is-open .m3-dialog{transform:scale(1)}.m3-dialog-title{font-size:calc(var(--m3-font-scale,1)*18px);font-weight:600;color:#FFFFFF;margin:0}.m3-dialog-field{display:flex;flex-direction:column;gap:6px}.m3-dialog-label{font-size:calc(var(--m3-font-scale,1)*12px);font-weight:500;color:rgba(255,255,255,0.7)}.m3-color-input-row{display:flex;align-items:center;gap:8px;background-color:#1A1A1A;border-radius:12px;padding:4px 10px;border:1px solid #333333}.m3-color-input-row:focus-within{border-color:var(--md-primary,#D0BCFF)}.m3-color-swatch{width:24px;height:24px;border-radius:50%;border:1px solid rgba(255,255,255,0.2);flex-shrink:0}.m3-hex-input{flex:1;background:transparent;border:none;color:#FFFFFF;font-size:calc(var(--m3-font-scale,1)*14px);font-family:monospace;text-transform:uppercase;outline:none;padding:6px 0}.m3-dialog-preview{border-radius:12px;padding:12px 14px;font-size:calc(var(--m3-font-scale,1)*13px);line-height:1.4;border:1px solid rgba(255,255,255,0.1);transition:background-color 0.15s,color 0.15s;user-select:none}.m3-dialog-actions{display:flex;justify-content:flex-end;align-items:center;gap:8px;margin-top:8px}.m3-dialog-btn{background:transparent;border:none;color:var(--md-primary,#D0BCFF);font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;padding:8px 12px;border-radius:9999px;cursor:pointer;touch-action:manipulation;transition:background-color 0.15s}.m3-dialog-btn:hover,.m3-dialog-btn:focus-visible{background-color:rgba(255,255,255,0.08);outline:none}.m3-dialog-btn.reset{margin-right:auto;color:rgba(255,255,255,0.6)}.m3-toc-sheet{max-height:85vh;height:85vh;display:flex;flex-direction:column;padding-bottom:max(16px,var(--sab))}.m3-chapters-list-wrapper{position:relative;flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:4px 8px 120px 8px;box-sizing:border-box;display:flex;flex-direction:column;gap:4px;width:100%;scroll-behavior:auto;scrollbar-width:none;-ms-overflow-style:none}.m3-chapters-list-wrapper::-webkit-scrollbar{display:none}.m3-ch-item{display:flex;flex-direction:row;align-items:center;gap:8px;min-height:52px;padding:8px 16px;border-radius:16px;text-decoration:none;color:var(--md-on-surface);background-color:transparent;box-sizing:border-box;transition:background-color 0.15s cubic-bezier(0.2,0,0,1);cursor:pointer;user-select:none}.m3-ch-item-info-col{display:flex;flex-direction:column;justify-content:center;flex:1;min-width:0}@media (hover:hover) and (pointer:fine){.m3-ch-item:hover{background-color:var(--md-surface-container-high)}}.m3-ch-item:focus-visible{outline:none;background-color:var(--md-surface-container-high)}.m3-ch-item.is-selected{background-color:var(--md-surface-container-high);font-weight:600;color:#FFFFFF}.m3-ch-item-title{font-size:calc(var(--m3-font-scale,1)*15px);font-weight:500;color:var(--md-on-surface);line-height:1.3}.m3-ch-item-sub{font-size:calc(var(--m3-font-scale,1)*12px);color:var(--md-on-surface-variant);line-height:1.3;margin-top:3px}.m3-toc-slider-dock{position:absolute;bottom:max(20px,calc(10px + var(--sab)));left:50%;transform:translateX(-50%);width:calc(100% - 32px);max-width:440px;height:50px;background-color:#202020;border-radius:9999px;display:flex;align-items:center;padding:0 18px;box-sizing:border-box;box-shadow:0 8px 24px rgba(0,0,0,0.85);z-index:10}.m3-toc-message{text-align:center;margin-top:40px;color:var(--md-on-surface-variant);font-size:calc(var(--m3-font-scale,1)*14px)}.m3-pull-indicator{position:fixed;z-index:99997;display:inline-flex;align-items:center;gap:8px;padding:10px 18px;border-radius:9999px;background-color:#202020;color:var(--md-on-surface);font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;box-shadow:0 6px 20px rgba(0,0,0,0.75);opacity:0;pointer-events:none;transition:opacity 0.15s,transform 0.15s,background-color 0.2s,color 0.2s}.m3-pull-indicator.top{top:var(--sat);left:50%;transform:translateX(-50%) scale(0.85)}.m3-pull-indicator.bottom{bottom:max(24px,calc(16px + var(--sab)));left:50%;transform:translateX(-50%) scale(0.85)}.m3-pull-indicator.top.visible,.m3-pull-indicator.bottom.visible{opacity:1;transform:translateX(-50%) scale(1)}.m3-pull-indicator.left{left:var(--sal);top:50%;transform:translateY(-50%) scale(0.85)}.m3-pull-indicator.right{right:var(--sar);top:50%;transform:translateY(-50%) scale(0.85)}.m3-pull-indicator.left.visible,.m3-pull-indicator.right.visible{opacity:1;transform:translateY(-50%) scale(1)}.m3-pull-indicator.active{background-color:var(--md-primary-container);color:var(--md-on-primary-container);font-weight:600}.m3-footnote-scrim{position:fixed;inset:0;background:rgba(0,0,0,0.65);z-index:100000;opacity:0;pointer-events:none;transition:opacity 0.2s cubic-bezier(0.2,0,0,1)}.m3-footnote-scrim.open{opacity:1;pointer-events:auto}.m3-footnote-dialog{position:fixed;left:50%;bottom:max(24px,calc(16px + var(--sab)));transform:translate(-50%,20px) scale(0.95);width:calc(100% - 32px);max-width:520px;background-color:#2B2B2B !important;color:#E6E1E5 !important;border-radius:20px;padding:16px 20px;box-sizing:border-box;box-shadow:0 8px 30px rgba(0,0,0,0.75);z-index:100001;opacity:0;pointer-events:none;transition:opacity 0.2s cubic-bezier(0.2,0,0,1),transform 0.2s cubic-bezier(0.2,0,0,1)}.m3-footnote-dialog.open{opacity:1;pointer-events:auto;transform:translate(-50%,0) scale(1)}.m3-footnote-title{font-size:calc(var(--m3-font-scale,1)*13px);font-weight:600;text-transform:uppercase;letter-spacing:0.5px;color:var(--md-primary);margin-bottom:8px}.m3-footnote-body{font-size:calc(var(--m3-font-scale,1)*15px);line-height:1.5;color:#E6E1E5 !important;word-break:break-word;max-height:40vh;overflow-y:auto}#m3-book-card-root{--card-dock-collapsed:calc(70px + var(--sab));position:fixed;inset:0;z-index:5000;overflow-y:auto;-webkit-overflow-scrolling:touch;background-color:var(--reader-bg);color:var(--reader-text);box-sizing:border-box;overflow-x:hidden}.modal,.modal-backdrop,.v-overlay__content,.v-dialog,dialog,.dialog-frame-root{z-index:6000!important}.modal-open{overflow:hidden!important}.m3-card-page{width:100%;max-width:680px;margin:0 auto;padding:calc(var(--sat) + 52px) max(16px,var(--sar)) calc(var(--card-dock-collapsed) + 16px) max(16px,var(--sal));box-sizing:border-box;display:flex;flex-direction:column;gap:16px}.m3-card-top-bar{position:fixed;top:0;left:0;right:0;z-index:9980;display:flex;justify-content:space-between;align-items:center;width:100%;max-width:680px;margin:0 auto;padding:calc(var(--sat) + 6px) max(16px,var(--sar)) 10px max(16px,var(--sal));box-sizing:border-box;background:linear-gradient(var(--reader-bg) 60%,rgba(0,0,0,0));pointer-events:none}.m3-card-top-bar-actions{display:flex;gap:4px}.m3-card-top-bar-btn{width:40px;height:40px;border-radius:50%;background:rgba(0,0,0,0.28);border:none;color:var(--md-on-surface,#E6E1E5);display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation;pointer-events:auto;text-decoration:none;backdrop-filter:blur(6px)}.m3-card-top-bar-btn svg{width:20px;height:20px;fill:currentColor}.m3-card-top-bar-btn:active{background:rgba(0,0,0,0.5)}.m3-card-snackbar{position:fixed;bottom:calc(var(--card-dock-collapsed) + 20px);left:50%;transform:translate(-50%,16px);background:var(--md-surface-container-high,#2B2B2B);color:var(--md-on-surface,#E6E1E5);font-size:calc(var(--m3-font-scale,1)*13.5px);padding:10px 18px;border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,0.55);z-index:9995;opacity:0;transition:opacity 0.22s ease,transform 0.22s ease;pointer-events:none;white-space:nowrap}.m3-card-snackbar.visible{opacity:1;transform:translate(-50%,0)}.m3-card-special-badges{display:flex;flex-wrap:wrap;gap:6px}.m3-card-badge{display:inline-flex;align-items:center;gap:4px;border-radius:8px;padding:3px 8px;font-size:calc(var(--m3-font-scale,1)*11.5px);font-weight:600;width:fit-content}.m3-card-hero{position:relative;padding:2px 0 8px}.m3-card-hero-content{display:flex;gap:16px}.m3-card-cover{width:105px;height:155px;border-radius:12px;overflow:hidden;flex-shrink:0;box-shadow:0 10px 24px rgba(0,0,0,0.7);border:1px solid rgba(255,255,255,0.1);background:var(--md-surface-container,#1B1B1B)}.m3-card-cover img{width:100%;height:100%;object-fit:cover;display:block}.m3-card-cover.is-placeholder{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:linear-gradient(150deg,var(--md-surface-container-high,#2B2B2B),rgba(208,188,255,0.18));color:var(--md-primary,#D0BCFF)}.m3-card-cover.is-placeholder svg{width:40px;height:40px;fill:currentColor;opacity:0.85}.m3-card-cover-monogram{font-size:calc(var(--m3-font-scale,1)*26px);font-weight:700;line-height:1;color:var(--md-on-surface,#E6E1E5);opacity:0.9}.m3-card-title-col{display:flex;flex-direction:column;gap:12px;min-width:0;justify-content:center}.m3-card-work-title{font-size:calc(var(--m3-font-scale,1)*22px);font-weight:700;line-height:1.25;margin:0;overflow-wrap:break-word}.m3-card-creators{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0}.m3-card-creator-chip{display:inline-flex;align-items:center;gap:6px;background:rgba(255,255,255,0.06);border-radius:9999px;padding:3px 10px 3px 3px;text-decoration:none;color:inherit}.m3-card-creator-chip:active{opacity:0.8}.m3-card-creator-avatar{width:24px;height:24px;border-radius:50%;object-fit:cover;flex-shrink:0}.m3-card-creator-avatar.is-fallback{background:linear-gradient(135deg,var(--md-primary,#D0BCFF),var(--md-surface-container-high,#2B2B2B))}.m3-card-creator-name{font-size:calc(var(--m3-font-scale,1)*12.5px);font-weight:500;color:var(--md-on-surface,#E6E1E5);white-space:nowrap}.m3-card-creator-role{font-size:calc(var(--m3-font-scale,1)*10.5px);font-weight:600;color:var(--md-primary,#D0BCFF);background:rgba(208,188,255,0.12);border-radius:6px;padding:1px 5px;white-space:nowrap}.m3-card-metadata{background:var(--md-surface-container,#1B1B1B);border-radius:16px;padding:14px 16px;display:grid;grid-template-columns:100px 1fr;row-gap:8px;column-gap:12px;font-size:calc(var(--m3-font-scale,1)*13.5px);border:1px solid rgba(255,255,255,0.04)}.m3-card-meta-key{color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-meta-val{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}.m3-card-meta-val.is-truncated{cursor:pointer;touch-action:manipulation}.m3-card-meta-val.is-truncated::after{content:'';display:inline-block;width:12px;height:12px;margin-left:4px;vertical-align:-1px;flex-shrink:0;color:var(--md-on-surface-variant,#9E9E9E);background:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='%239E9E9E'%3E%3Cpath d='M7 10l5 5 5-5z'/%3E%3C/svg%3E") center / contain no-repeat}.m3-card-meta-val.expanded{white-space:normal;text-overflow:clip;overflow-wrap:break-word}.m3-card-meta-val.expanded::after{transform:rotate(180deg)}.m3-card-section{display:flex;flex-direction:column}.m3-card-section-row{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}.m3-card-section-title{font-size:calc(var(--m3-font-scale,1)*15px);font-weight:600}.m3-card-link-action{background:none;border:none;color:var(--md-primary,#D0BCFF);font-size:calc(var(--m3-font-scale,1)*13px);font-weight:600;cursor:pointer;padding:4px 0}.m3-card-description-text{font-size:calc(var(--m3-font-scale,1)*14px);line-height:1.5;color:var(--md-on-surface,#E6E1E5);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}.m3-card-description-text.expanded{-webkit-line-clamp:unset;display:block}.m3-card-description-text p{margin:0 0 8px 0}.m3-card-tags{display:flex;flex-wrap:wrap;gap:6px}.m3-card-tag{background:var(--md-surface-container,#1B1B1B);border:1px solid rgba(255,255,255,0.12);border-radius:8px;color:var(--md-on-surface,#E6E1E5);padding:5px 10px;font-size:calc(var(--m3-font-scale,1)*12.5px);user-select:none;-webkit-user-select:none;text-decoration:none;display:inline-block}.m3-card-tag.is-adult-tag{border:1px solid rgba(255,180,171,0.6);background-color:rgba(255,80,80,0.06);color:#FFB4AB}.m3-card-tag.is-hidden-tag{filter:blur(4px);cursor:pointer;touch-action:manipulation}.m3-card-tag.is-spoiler-revealed{background:#1A2A1A;border-color:#2A4A2A;color:#80C080}.m3-card-dock-scrim{position:fixed;inset:0;background:rgba(0,0,0,0.65);z-index:9990;opacity:0;pointer-events:none;transition:opacity 0.3s}.m3-card-dock-scrim.visible{opacity:1;pointer-events:auto}.m3-card-dock{position:fixed;bottom:0;left:0;right:0;height:var(--card-dock-collapsed);background:var(--md-surface-container,#1B1B1B);border-radius:20px 20px 0 0;box-shadow:0 -8px 32px rgba(0,0,0,0.7);z-index:9991;display:flex;flex-direction:column;transition:height 0.35s cubic-bezier(0.2,0,0,1);padding-bottom:var(--sab);box-sizing:border-box;overflow:hidden !important}.m3-card-dock:not(.expanded):not(.is-dragging) .m3-card-dock-chapters,.m3-card-dock:not(.expanded):not(.is-dragging) .m3-card-dock-feedback,.m3-card-dock:not(.expanded):not(.is-dragging) .m3-card-dock-collections{display:none !important}.m3-card-dock.expanded{height:65vh}.m3-card-dock-handle{width:100%;height:16px;display:flex;justify-content:center;align-items:center;cursor:pointer;flex-shrink:0;touch-action:none}.m3-card-dock-drag-pill{width:36px;height:4px;border-radius:2px;background:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-controls{min-height:54px;display:flex;align-items:center;justify-content:space-between;padding:0 16px 6px;flex-shrink:0;box-sizing:border-box;touch-action:none;flex-wrap:wrap}.m3-card-dock-btn-group{display:flex;gap:8px}.m3-card-dock-icon-btn{width:40px;height:40px;border-radius:50%;background:none;border:none;color:var(--md-on-surface,#E6E1E5);display:flex;align-items:center;justify-content:center;cursor:pointer;touch-action:manipulation}.m3-card-dock-icon-btn svg{width:22px;height:22px;fill:currentColor}.m3-card-dock-icon-btn:active{background:var(--md-surface-container-high,#2B2B2B)}.m3-card-dock-icon-btn.is-active-tab{background:var(--md-surface-container-high,#2B2B2B)}.m3-card-dock-tab-badge{position:absolute;top:2px;right:2px;min-width:15px;height:15px;border-radius:9999px;background:var(--md-primary,#D0BCFF);color:#121212;font-size:calc(var(--m3-font-scale,1)*10px);font-weight:700;display:flex;align-items:center;justify-content:center;padding:0 3px}.m3-card-dock-icon-btn{position:relative}.m3-card-dock-icon-btn[disabled]{opacity:0.35;cursor:default}.m3-card-dock-read-pill{background:var(--md-primary,#D0BCFF);color:#121212;border-radius:9999px;padding:8px 16px;font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;border:none;cursor:pointer;text-decoration:none;touch-action:manipulation;display:inline-flex;align-items:center;gap:4px}.m3-card-dock-read-pill:active{filter:brightness(1.1)}.m3-card-dock-read-action-pill{background:var(--md-surface-container-high,#2B2B2B);color:var(--md-on-surface,#E6E1E5);border:1px solid rgba(255,255,255,0.14);border-radius:9999px;padding:6px 14px;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;cursor:pointer;touch-action:manipulation;display:inline-flex;align-items:center;gap:6px;margin-top:6px;width:100%;justify-content:center}.m3-card-dock-read-action-pill:active{opacity:0.7}.m3-card-dock-read-action-pill svg{width:16px;height:16px;flex-shrink:0}.m3-card-dock-chapters{flex:1;overflow-y:auto;padding:6px 16px 12px;display:flex;flex-direction:column}.m3-card-dock-chapter{padding:12px 4px;border-radius:6px;text-decoration:none;color:inherit;display:flex;flex-direction:column;gap:4px;touch-action:manipulation}.m3-card-dock-chapter:active{background:var(--md-surface-container-high,#2B2B2B)}.m3-card-dock-chapter.is-resume{background:var(--md-primary-container,#4F378B)}.m3-card-dock-chapter.is-resume:active{background:var(--md-primary-container,#4F378B)}.m3-card-dock-chapter-title{font-size:calc(var(--m3-font-scale,1)*14px);font-weight:500;color:var(--md-on-surface,#E6E1E5)}.m3-card-dock-chapter.is-resume .m3-card-dock-chapter-title,.m3-card-dock-chapter.is-resume .m3-card-dock-chapter-info{color:var(--md-on-primary-container,#EADDFF)}.m3-card-dock-chapter-info{font-size:calc(var(--m3-font-scale,1)*12px);color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-chapters-empty{padding:16px 4px;font-size:calc(var(--m3-font-scale,1)*13px);color:var(--md-on-surface-variant,#9E9E9E);text-align:center}.m3-card-dock-feedback{flex:1;overflow-y:auto;padding:6px 16px 12px;display:none;flex-direction:column;gap:12px}.m3-card-dock.tab-feedback .m3-card-dock-feedback{display:flex}.m3-card-dock.tab-feedback .m3-card-dock-chapters{display:none}.m3-card-dock-feedback-stats{display:flex !important;flex-wrap:nowrap !important;gap:6px !important;width:100% !important}.m3-card-dock-feedback-capsule{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:1 1 0 !important;min-width:0 !important;background:var(--md-surface-container-high,#2B2B2B);border:1px solid rgba(255,255,255,0.14);border-radius:9999px;padding:5px 8px}.m3-card-dock-feedback-capsule.is-interactive{cursor:pointer;user-select:none;-webkit-tap-highlight-color:transparent}.m3-card-dock-feedback-capsule.is-interactive:active{opacity:0.7}.m3-card-dock-feedback-capsule-icon{display:inline-flex;flex-shrink:0;color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-feedback-capsule-icon svg{width:14px;height:14px;fill:currentColor}.m3-card-dock-feedback-capsule-value{font-size:calc(var(--m3-font-scale,1)*13px);font-weight:700;color:var(--md-on-surface,#E6E1E5)}.m3-card-dock-feedback-capsule.is-active{border-color:var(--md-primary,#D0BCFF)}.m3-card-dock-feedback-capsule.is-active .m3-card-dock-feedback-capsule-icon{color:var(--md-primary,#D0BCFF)}.m3-card-dock-feedback-awards{display:flex;flex-direction:column}.m3-card-dock-comments-header{display:flex;align-items:center;gap:10px;padding-top:4px}.m3-card-dock-comments-header::before{content:'';flex:1;height:1px;background:rgba(255,255,255,0.08)}.m3-card-dock-comments-title{font-size:calc(var(--m3-font-scale,1)*13px);font-weight:600;color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-comments-list{display:flex;flex-direction:column;gap:10px;min-height:40px}.m3-card-dock-comment{display:flex;flex-direction:column;gap:6px;background:rgba(255,255,255,0.04);border-radius:12px;padding:10px 12px}.m3-card-dock-comment-header{display:flex;align-items:center;gap:8px}.m3-card-dock-comment-avatar{width:26px;height:26px;border-radius:50%;object-fit:cover;flex-shrink:0}.m3-card-dock-comment-avatar.is-fallback{background:linear-gradient(135deg,var(--md-primary,#D0BCFF),var(--md-surface-container-high,#2B2B2B))}.m3-card-dock-comment-meta{display:flex;flex-direction:column;min-width:0}.m3-card-dock-comment-author{font-size:calc(var(--m3-font-scale,1)*13px);font-weight:600;color:var(--md-on-surface,#E6E1E5);text-decoration:none}a.m3-card-dock-comment-author:active{opacity:0.75}.m3-card-dock-comment-date{font-size:calc(var(--m3-font-scale,1)*11px);color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-comment-body{font-size:calc(var(--m3-font-scale,1)*13px);line-height:1.5;color:var(--md-on-surface,#E6E1E5);word-break:break-word;overflow-wrap:break-word}.m3-card-dock-comment-body p{margin:0 0 6px 0}.m3-card-dock-comment-body p:last-child{margin-bottom:0}.m3-card-dock-award{display:flex;gap:10px;padding:12px 4px;border-radius:6px}.m3-card-dock-award-icon{display:inline-flex;flex-shrink:0;color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-award-icon svg{width:20px;height:20px;fill:currentColor}.m3-card-dock-award-body{display:flex;flex-direction:column;gap:2px;min-width:0}.m3-card-dock-award-title{font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;color:var(--md-on-surface,#E6E1E5);word-break:break-word}.m3-card-dock-award-giver{font-size:calc(var(--m3-font-scale,1)*12px);color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-award-comment{font-size:calc(var(--m3-font-scale,1)*12.5px);font-style:italic;line-height:1.4;color:var(--md-on-surface-variant,#9E9E9E);word-break:break-word}.m3-card-dock-reward-btn{margin:10px 4px 4px;align-self:center;display:inline-flex;align-items:center;gap:6px;background:var(--md-primary,#D0BCFF);color:#121212;border-radius:9999px;padding:9px 22px;font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;border:none;cursor:pointer;text-decoration:none;touch-action:manipulation}.m3-card-dock-reward-btn svg{width:16px;height:16px;fill:currentColor}.m3-card-dock-reward-btn:active{filter:brightness(1.1)}.m3-card-notes-text{font-size:calc(var(--m3-font-scale,1)*13.5px);line-height:1.5;color:var(--md-on-surface,#E6E1E5);padding:8px 0}.m3-card-dedication{border-left:3px solid var(--md-primary,#D0BCFF);padding-left:12px}.m3-card-dedication-text{margin:0;font-size:calc(var(--m3-font-scale,1)*14px);line-height:1.5;font-style:italic;color:var(--md-on-surface,#E6E1E5)}.m3-card-promo{border:1px solid rgba(255,193,7,0.4);background:rgba(255,193,7,0.05);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}.m3-card-promo-badge{align-self:flex-start;font-size:calc(var(--m3-font-scale,1)*10.5px);font-weight:700;letter-spacing:0.06em;color:#FFC107;background:rgba(255,193,7,0.14);border-radius:6px;padding:2px 7px}.m3-card-promo-text{font-size:calc(var(--m3-font-scale,1)*13.5px);line-height:1.5;font-style:italic;color:var(--md-on-surface,#E6E1E5)}.m3-card-promo-text p{margin:0}.m3-card-promo-carousel-wrap{display:flex;flex-direction:column;gap:8px;width:100%}.m3-card-promo-carousel{display:flex;gap:12px;overflow-x:auto;padding:4px 2px 10px 2px;scroll-snap-type:x mandatory;scrollbar-width:none;-webkit-overflow-scrolling:touch}.m3-card-promo-carousel::-webkit-scrollbar{display:none}.m3-card-promo-item{flex:0 0 100px;width:100px;max-width:100px;min-width:0;overflow:hidden;display:flex;flex-direction:column;gap:6px;text-decoration:none;color:var(--md-on-surface,#E6E1E5);scroll-snap-align:start}.m3-card-promo-cover-wrap{position:relative;width:100px;height:145px;flex-shrink:0}.m3-card-promo-cover{width:100px;height:145px;border-radius:10px;object-fit:cover;background:var(--md-surface-container,#1B1B1B);box-shadow:0 4px 12px rgba(0,0,0,0.5);display:block}.m3-card-promo-cover.is-placeholder{background:linear-gradient(150deg,var(--md-surface-container-high,#2B2B2B),rgba(208,188,255,0.18))}.m3-card-promo-direction{position:absolute;top:6px;left:6px;width:8px;height:8px;border-radius:50%;box-shadow:0 1px 3px rgba(0,0,0,0.6)}.m3-card-promo-direction.direction-slash{background:#7C9CFF}.m3-card-promo-direction.direction-het{background:#FF8A65}.m3-card-promo-direction.direction-gen{background:#81C784}.m3-card-promo-direction.direction-femslash{background:#F06292}.m3-card-promo-direction.direction-mixed{background:#FFD54F}.m3-card-promo-title{font-size:calc(var(--m3-font-scale,1)*12.5px);font-weight:600;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.m3-card-promo-fandom{display:block;width:100%;max-width:100%;min-width:0;font-size:calc(var(--m3-font-scale,1)*11px);color:var(--md-on-surface-variant,#9E9E9E);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.m3-card-dock-collections{flex:1;overflow-y:auto;padding:16px;display:none;flex-direction:column;gap:12px}.m3-card-dock.tab-collections .m3-card-dock-collections{display:flex}.m3-card-dock.tab-collections .m3-card-dock-chapters,.m3-card-dock.tab-collections .m3-card-dock-feedback{display:none}.m3-card-dock-add-collection-btn{align-self:center;background:var(--md-primary,#D0BCFF);color:#121212;border-radius:9999px;padding:9px 22px;font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;border:none;cursor:pointer;touch-action:manipulation}.m3-card-dock-add-collection-btn:active{filter:brightness(1.1)}.m3-card-dock-collections-list{display:flex;flex-direction:column;min-height:60px}.m3-card-dock-collections-loading{padding:20px 4px;font-size:calc(var(--m3-font-scale,1)*13px);color:var(--md-on-surface-variant,#9E9E9E);text-align:center}.m3-card-dock-collection-item{display:flex;flex-direction:column;gap:4px;padding:12px 4px;border-bottom:1px solid rgba(255,255,255,0.06)}.m3-card-dock-collection-item:last-child{border-bottom:none}.m3-card-dock-collection-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;text-decoration:none;color:inherit;touch-action:manipulation}.m3-card-dock-collection-row:active{opacity:0.75}.m3-card-dock-collection-title{font-size:calc(var(--m3-font-scale,1)*14px);font-weight:600;color:var(--md-on-surface,#E6E1E5);word-break:break-word}.m3-card-dock-collection-count{display:inline-flex;align-items:center;gap:4px;font-size:calc(var(--m3-font-scale,1)*12px);color:var(--md-on-surface-variant,#9E9E9E);white-space:nowrap;flex-shrink:0}.m3-card-dock-collection-count svg{width:13px;height:13px;fill:currentColor}.m3-card-dock-collection-author{display:inline-flex;align-items:center;gap:6px;text-decoration:none;color:inherit;align-self:flex-start;border-radius:9999px;padding:2px 8px 2px 2px;touch-action:manipulation}.m3-card-dock-collection-author:active{opacity:0.75}.m3-card-dock-collection-avatar{width:20px;height:20px;border-radius:50%;object-fit:cover;flex-shrink:0}.m3-card-dock-collection-avatar.is-fallback{background:linear-gradient(135deg,var(--md-primary,#D0BCFF),var(--md-surface-container-high,#2B2B2B))}.m3-card-dock-collection-author-name{font-size:calc(var(--m3-font-scale,1)*12px);font-weight:500;color:var(--md-on-surface-variant,#9E9E9E)}.m3-card-dock-collection-desc{font-size:calc(var(--m3-font-scale,1)*12.5px);line-height:1.4;color:var(--md-on-surface-variant,#9E9E9E);font-style:italic;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.m3-ch-progress-wrap{position:relative;flex:0 0 24px;width:24px;height:24px;display:flex;align-items:center;justify-content:center;flex-shrink:0}.m3-ch-progress-svg{width:24px;height:24px;transform:rotate(-90deg);display:block}.m3-ch-progress-track{stroke:rgba(255,255,255,0.18);fill:none;stroke-width:3.2}.m3-ch-progress-fill{stroke:var(--md-primary,#D0BCFF);fill:none;stroke-width:3.2;stroke-linecap:round;transition:stroke-dashoffset 0.25s ease}.m3-ch-progress-completed{stroke:var(--md-primary,#D0BCFF);fill:none;stroke-width:3.2}.m3-ch-progress-wrap.is-clearable{cursor:pointer;border-radius:50%}.m3-ch-progress-wrap.is-clearable:focus-visible{outline:2px solid var(--md-primary,#D0BCFF);outline-offset:2px}.m3-ch-progress-clear{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;opacity:0;pointer-events:none;color:var(--md-on-surface,#E6E0E9);transition:opacity 0.15s ease}.m3-ch-progress-clear svg{width:15px;height:15px;display:block}.m3-ch-progress-wrap.is-clearable:hover .m3-ch-progress-svg,.m3-ch-progress-wrap.is-clearable:focus-visible .m3-ch-progress-svg{opacity:0.2}.m3-ch-progress-wrap.is-clearable:hover .m3-ch-progress-clear,.m3-ch-progress-wrap.is-clearable:focus-visible .m3-ch-progress-clear,.m3-ch-progress-wrap.is-clearable.is-armed .m3-ch-progress-clear{opacity:1;pointer-events:auto}.m3-ch-progress-wrap.is-clearable.is-armed .m3-ch-progress-svg{opacity:0.2}.m3-resume-banner{display:flex;align-items:center;gap:4px;padding:6px 6px 6px 14px;border-radius:9999px;background-color:#202020;color:var(--md-on-surface);box-shadow:0 6px 20px rgba(0,0,0,0.75);box-sizing:border-box}.m3-resume-banner-reader{position:fixed;right:max(20px,var(--sar));bottom:max(92px,calc(84px + var(--sab)));z-index:9985;max-width:calc(100vw - 40px)}.m3-resume-banner-card{margin:8px 16px 0;max-width:100%}.m3-resume-banner-action{display:inline-flex;align-items:center;gap:8px;min-width:0;flex:1 1 auto;padding:6px 0;border:none;background:none;color:inherit;font-size:calc(var(--m3-font-scale,1)*13px);font-weight:500;font-family:inherit;cursor:pointer;text-align:left}.m3-resume-banner-action svg{width:18px;height:18px;flex-shrink:0;fill:currentColor}.m3-resume-banner-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.m3-resume-banner-close{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:32px;height:32px;padding:0;border:none;border-radius:50%;background:none;color:var(--md-on-surface-variant);cursor:pointer;transition:background-color 0.15s,color 0.15s}.m3-resume-banner-close svg{width:18px;height:18px;fill:currentColor}.m3-resume-banner-close:hover{background-color:rgba(255,255,255,0.08);color:var(--md-on-surface)}.m3-resume-banner-close:focus-visible,.m3-resume-banner-action:focus-visible{outline:2px solid var(--md-primary,#D0BCFF);outline-offset:2px;border-radius:9999px}.m3-dialog-helper-text{font-size:calc(var(--m3-font-scale,1)*11.5px);line-height:1.4;color:var(--md-on-surface-variant,#9E9E9E);margin:0}.m3-standard-btn.disabled{pointer-events:none;opacity:0.38}.m3-tap-zones-dialog{max-width:360px;width:100%}.m3-tap-zones-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;width:100%}.m3-zone-card{background-color:#1A1A1A;border:1px solid #333333;border-radius:14px;padding:8px;display:flex;flex-direction:column;align-items:center;gap:6px;cursor:pointer;user-select:none;touch-action:manipulation;transition:border-color 0.15s,background-color 0.15s}.m3-zone-card:hover,.m3-zone-card:focus-visible{background-color:rgba(255,255,255,0.05);outline:none}.m3-zone-card.is-selected{border-color:var(--md-primary,#D0BCFF);background-color:rgba(208,188,255,0.08)}.m3-zone-schematic{width:100%;height:52px;border-radius:6px;overflow:hidden;display:flex;border:1px solid rgba(255,255,255,0.12)}.m3-zone-col{display:flex;align-items:center;justify-content:center;font-size:calc(var(--m3-font-scale,1)*10px);font-weight:700;line-height:1;text-transform:uppercase;overflow:hidden;white-space:nowrap}.m3-zone-col.prev{background-color:rgba(255,255,255,0.07);color:var(--md-on-surface-variant,#9E9E9E)}.m3-zone-col.next{background-color:var(--md-primary-container,#4F378B);color:var(--md-on-primary-container,#EADDFF)}.m3-zone-col.menu{background-color:rgba(255,255,255,0.15);color:var(--md-primary,#D0BCFF)}.m3-zone-name{font-size:calc(var(--m3-font-scale,1)*12.5px);font-weight:600;color:var(--md-on-surface,#E6E1E5)}.m3-zone-card.is-selected .m3-zone-name{color:var(--md-primary,#D0BCFF)}.dark-theme,.dark-theme[data-v-60e7ba6e],.dark-theme[data-v-aecb2001],.dark-theme[data-v-b6a3bbec]{--primary-0:#1E1E2E !important;--primary-1:#252535 !important;--primary-2:#141414 !important;--primary-3:#1A1A2A !important;--primary-4:#2B2640 !important;--primary-light:#1A1A2A !important;--content-box-background:#1E1E2E !important;--night-background-secondary-color:#1E1E2E !important;--gray-lighter-color:#2A2A3E !important;--gray-light-color:#3A3A4A !important}.dark-theme .btn-default,.dark-theme a.btn-default{background-color:#252535 !important;color:#CAC4D0 !important;border-color:rgba(255,255,255,0.12) !important}.dark-theme .btn-default:hover,.dark-theme a.btn-default:hover,.dark-theme .btn-default:focus,.dark-theme a.btn-default:focus{background-color:#2B2640 !important;color:#E6E1E5 !important}.dark-theme .btn-default.active,.dark-theme a.btn-default.active{background-color:#3D3553 !important;color:#E6E1E5 !important}.dark-theme .btn-default:hover svg,.dark-theme .btn-default:focus svg,.dark-theme .btn-default.active svg,.dark-theme a.btn-default:hover svg,.dark-theme a.btn-default:focus svg,.dark-theme a.btn-default.active svg{color:#E6E1E5 !important}.dark-theme .btn-primary:hover,.dark-theme .btn-primary:focus,.dark-theme .btn-primary:active,.dark-theme a.btn-primary:hover,.dark-theme a.btn-primary:focus,.dark-theme a.btn-primary:active{background-color:#3D3553 !important;border-color:#3D3553 !important}.dark-theme .wheel-of-fortune-modal-frame.dialog-frame-root{--back-main:#1E1E2E !important}.dark-theme .dialog-frame-root:not(.wheel-of-fortune-modal-frame){background-color:#252535 !important}.dark-theme .modal-content{background-color:#252535 !important;filter:none !important;color:#CAC4D0 !important}.dark-theme .modal-header{border-bottom-color:rgba(255,255,255,0.1) !important}.dark-theme .modal-footer{border-top-color:rgba(255,255,255,0.1) !important}.dark-theme .modal-title{color:#E6E1E5 !important}.dark-theme .modal input:not([type=button],[type=submit],[type=reset]),.dark-theme .modal select,.dark-theme .modal textarea{filter:none !important;background-color:#1E1E2E !important;color:#CAC4D0 !important;border-color:rgba(255,255,255,0.15) !important}.dark-theme .modal .v-select:not(.common-select){filter:none !important}.dark-theme .collection-button:not(:disabled):hover{background-color:#32324A !important}`;
+    style.textContent += '.m3-card-notes-text{white-space:pre-wrap;overflow-wrap:anywhere;padding:0}';
+    // Icon controls retain their normal surface; only a held press changes color.
+    style.textContent += [
+        'html :is(.m3-fab,.m3-connected-btn,.m3-split-stepper-btn,.m3-split-btn-trailing):is(:active,:hover,:focus){background-color:var(--md-surface-container-high,#2B2B2B);color:var(--md-on-surface,#E6E1E5)}',
+        'html .m3-fab:is(:active,:focus-visible){transform:none}',
+        'html .m3-card-top-bar-btn:is(:active,:hover,:focus){background:rgba(0,0,0,.28)}',
+        'html .m3-card-dock-icon-btn:is(:active,:hover,:focus){background:transparent}',
+        'html .m3-card-dock-icon-btn.is-active-tab:is(:active,:hover,:focus){background:var(--md-surface-container-high,#2B2B2B)}',
+        'html .m3-resume-banner-close:is(:active,:hover,:focus){background:transparent;color:var(--md-on-surface-variant)}',
+        'html :is(.m3-fab,.m3-connected-btn.icon-only,.m3-split-stepper-btn,.m3-split-btn-trailing,.m3-card-top-bar-btn,.m3-card-dock-icon-btn,.m3-resume-banner-close):not(:disabled):not(.disabled):not([aria-disabled="true"])[data-m3-icon-pressed]{color:var(--md-primary,#D0BCFF)}',
+        'html .m3-connected-btn[data-m3-icon-pressed]:not(.disabled) svg{color:var(--md-primary,#D0BCFF)}',
+        'html :is(.m3-fab,.m3-connected-btn.icon-only,.m3-split-stepper-btn,.m3-split-btn-trailing,.m3-card-top-bar-btn,.m3-card-dock-icon-btn,.m3-resume-banner-close){-webkit-tap-highlight-color:transparent}',
+        'html :is(.m3-fab,.m3-connected-btn.icon-only,.m3-split-stepper-btn,.m3-split-btn-trailing,.m3-card-top-bar-btn,.m3-card-dock-icon-btn):focus-visible{outline:2px solid var(--md-primary,#D0BCFF);outline-offset:2px}'
+    ].join('\n');
     (document.head || document.documentElement).appendChild(style);
     try {
         const savedScale = parseFloat(localStorage.getItem('fb_text_zoom'));
@@ -44,6 +63,7 @@
 // the document before any layout pass, and every other module can be loaded
 // after it without a visible flash.
 const antiFoucStyle = document.createElement('style');
+let presentationReady = false;
 antiFoucStyle.id = 'm3-anti-fouc-shield';
 antiFoucStyle.textContent = 'html{background:#141414!important}body{visibility:hidden!important}';
 (document.head || document.documentElement).appendChild(antiFoucStyle);
@@ -298,6 +318,7 @@ class SettingsManager {
     save() {
         try {
             localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(this.data));
+            globalThis.FicbookDownloads?.scheduleSettings();
         } catch (e) {
             console.error('[Settings] Ошибка сохранения настроек:', e);
         }
@@ -305,6 +326,10 @@ class SettingsManager {
 
     get(key) {
         return this.data[key] !== undefined ? this.data[key] : DEFAULT_SETTINGS[key];
+    }
+    reload() {
+        const previous = { ...this.data }; this.load();
+        for (const [key,value] of Object.entries(this.data)) if (previous[key] !== value) this.notify(key,value);
     }
 
     set(key, value) {
@@ -362,7 +387,7 @@ const OverlayManager = (() => {
 
     function isActive(id) {
         const api = registry.get(id);
-        return Boolean(api && api.isOpen());
+        return Boolean(api && (!api.element || api.element()?.isConnected) && api.isOpen());
     }
 
     function hasActive() {
@@ -429,8 +454,59 @@ const OverlayManager = (() => {
         return true;
     }
 
-    return { register, isActive, hasActive, open, markOpen, close, closeTop };
+    function reconcile() {
+        const actual = Array.from(registry).filter(([, api]) => {
+            try {
+                const node = api.element?.();
+                return api.isOpen() && (!api.element || (node?.isConnected && node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden'));
+            } catch (_) { return false; }
+        }).map(([id]) => id);
+        const stale = stack.filter(id => !actual.includes(id));
+        const ordered = [...stack.filter(id => actual.includes(id)), ...actual.filter(id => !stack.includes(id))];
+        stack.splice(0, stack.length, ...new Set(ordered));
+        const content = document.getElementById('clean-reader-container');
+        if (content) content.inert = stack.length > 0;
+        for (const id of stale) { try { registry.get(id)?.close(); } catch (_) {} }
+        if (content) content.inert = stack.length > 0;
+        if (stack.includes('toc') || stack.includes('settings')) document.body.style.overflow = 'hidden';
+        else if (!stack.length && !isBookCardActive() && !Array.from(document.querySelectorAll('dialog[open], .modal.show, .dialog-frame-root'))
+            .some(node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden')) document.body.style.overflow = '';
+    }
+
+    return { register, isActive, hasActive, open, markOpen, close, closeTop, reconcile };
 })();
+
+window.addEventListener('ficbook-native-resume', () => {
+    // Let pending modal-opening animation frames finish before reconciling.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (document.visibilityState !== 'visible') return;
+        OverlayManager.reconcile();
+        if (navigationAbort?.signal.aborted) {
+            isNavigating = false; isSpaNavigating = false;
+            const wrapper = document.getElementById('clean-reader-container');
+            if (wrapper) wrapper.style.opacity = '1';
+        }
+    }));
+});
+window.addEventListener('ficbook-native-state', event => {
+    if ((isInitialized && (!document.getElementById('clean-reader-container') || !document.getElementById('m3-fab'))) ||
+        (bookCardInitialized && !document.getElementById('m3-book-card-root'))) event.preventDefault();
+});
+window.addEventListener('ficbook-native-restore-reader', () => {
+    const route = FicbookCore.readRoute();
+    if (document.readyState === 'loading' || !route || route.partId || isInitialized ||
+        !document.querySelector('div#content.js-part-text')?.textContent.trim()) return;
+    const card = document.getElementById('m3-book-card-root');
+    card?._cleanup?.();
+    card?.remove();
+    removeResumeBanner();
+    bookCardInitialized = false;
+    cardDockState.root = null; cardDockState.scrim = null; cardDockState.isExpanded = false;
+    dockLazyState.workInfo = null; dockLazyState.resumeTarget = null; dockLazyState.chaptersRendered = false;
+    document.body.style.overflow = '';
+    initialNavigationIntent = FicbookCore.consumeNavigationIntent();
+    initReaderMode();
+});
 
 FicbookCore.registerBackHandler(() => {
     if (OverlayManager.closeTop()) return true;
@@ -512,7 +588,7 @@ function ensureViewportMeta() {
 
 ensureViewportMeta();
 const visibilityStyle = document.createElement('style');
-visibilityStyle.textContent = '#m3-text-selection-exit[hidden],.m3-card-dock-read-action-pill[hidden]{display:none!important}';
+visibilityStyle.textContent = '#m3-text-selection-exit[hidden],.m3-card-dock-read-action-pill[hidden]{display:none!important}.m3-card-top-bar-actions{align-items:center}.m3-offline-download:disabled{opacity:.38;cursor:default}:is(.m3-card-top-bar-btn,.m3-card-dock-icon-btn){box-sizing:border-box;min-width:40px;min-height:40px;padding:0;flex-shrink:0;font:inherit;line-height:normal}.m3-card-top-bar-btn svg,.m3-card-dock-icon-btn svg{flex-shrink:0}.m3-card-dock-read-pill{box-sizing:border-box;line-height:calc(var(--m3-font-scale,1)*24px)}';
 (document.head || document.documentElement).appendChild(visibilityStyle);
 
 // Один парсер на все фрагменты: sanitizeHtml() и API-модули переиспользуют
@@ -767,6 +843,8 @@ function warmChaptersCache() { const { ficId } = getFicParams(); if (ficId) cach
 
 async function fetchChaptersList(ficId, { forceRefresh = false } = {}) {
     if (!ficId) return [];
+    // Offline manifests are authoritative, including unsaved chapters and refresh.
+    if (globalThis.FicbookOffline) return globalThis.FicbookOffline.chapters(ficId);
     const cache = cachedChapters(ficId, { freshOnly: true });
     if (cache && !forceRefresh) return cache;
     if (chaptersRequests.has(ficId)) return chaptersRequests.get(ficId);
@@ -806,18 +884,24 @@ function detectPageState() {
 
 // Shared li.part parser: one entry per chapter, used by
 // both the card page scrape and the reader TOC's remote fetch path.
-function parseChapterList(partElements, currentPartId) {
+function parseChapterList(partElements, currentPartId, ficId = getFicParams().ficId) {
     const list = [];
+    const seen = new Set();
     partElements.forEach(node => {
-        const link = node.querySelector('a.part-link');
+        const link = node.querySelector('a.part-link') || Array.from(node.querySelectorAll('a[href]')).find(a => {
+            const route = FicbookCore.readRoute(absoluteUrl(a.getAttribute('href'), FicbookCore.documentUrl(node.ownerDocument)));
+            return route?.ficId === ficId && route.partId && !/#comments(?:$|[?&])/.test(a.getAttribute('href'));
+        });
         const title = node.querySelector('.part-title h3, h3');
-        if (!link || !title) return;
+        if (!link) return;
         const href = absoluteUrl(link.getAttribute('href'), FicbookCore.documentUrl(node.ownerDocument));
         const route = href && FicbookCore.readRoute(href);
-        if (!route) return;
+        if (!route || route.ficId !== ficId || !route.partId || seen.has(route.partId)) return;
+        seen.add(route.partId);
         const clean = new URL(href); clean.hash = '';
-        list.push({ index: list.length + 1, title: title.textContent.trim(),
+        list.push({ index: list.length + 1, title: (title || link).textContent.trim() || `Глава ${list.length + 1}`,
             info: node.querySelector('.part-info')?.textContent.replace(/\s+/g, ' ').trim() || '',
+            revision: node.querySelector('time[datetime]')?.getAttribute('datetime') || node.getAttribute('data-updated-at') || '',
             href: clean.href, partId: route.partId, isCurrent: Boolean(currentPartId && route.partId === currentPartId) });
     });
     return list;
@@ -842,8 +926,7 @@ function absoluteUrl(href, base = window.location.href) {
 
 // Extract an absolute image URL from an <img> element (lazy-load aware).
 function imgSrc(img) {
-    if (!img) return null;
-    return absoluteUrl(img.getAttribute('data-src') || img.getAttribute('src') || '', FicbookCore.documentUrl(img.ownerDocument));
+    return FicbookCore.imageUrl(img);
 }
 
 // Extract the work's metadata from a ficbook work/index Document
@@ -879,6 +962,7 @@ function extractWorkInfo(rootDoc) {
             awards: null
         },
         notes: null,
+        notesHtml: null,
         dedication: null,
         promoHtml: null,
         promoCards: [],
@@ -903,7 +987,7 @@ function extractWorkInfo(rootDoc) {
     if (!hat) {
         info.isDegraded = true;
         info.title = doc.querySelector('h1.heading')?.textContent.trim() || null;
-        info.chaptersCountLabel = '1 глава';
+        info.chaptersCountLabel = doc.querySelector('div#content.js-part-text') ? '1 глава' : 'Не определено';
         const rootStart = doc.querySelector('#content');
         if (rootStart) {
             info.firstChapterHref = window.location.pathname;
@@ -911,13 +995,9 @@ function extractWorkInfo(rootDoc) {
         return info;
     }
 
-    info.title = hat.querySelector('h1.heading[itemprop="headline"], h1.heading[itemprop="name"], h1.heading')?.textContent.trim() || null;
+    info.title = hat.querySelector('h1.heading[itemprop="headline"], h1.heading[itemprop="name"], h1.heading')?.textContent.trim() || scrapeChapterHeader(doc).ficTitle || null;
 
-    const coverImg = hat.querySelector('.fanfic-hat-cover picture img, .fanfic-hat-cover img');
-    if (coverImg) {
-        const src = coverImg.getAttribute('src') || coverImg.getAttribute('data-src') || '';
-        if (src) info.coverUrl = absoluteUrl(src);
-    }
+    info.coverUrl = FicbookCore.workCoverUrl(doc);
 
     // Author + avatar
     const authorLink = hat.querySelector('a[itemprop="author"]');
@@ -1248,10 +1328,20 @@ function extractWorkInfo(rootDoc) {
     }
 
     // Notes: try to extract author notes from common locations
-    const notesEl = hat.querySelector('.fanfic-hat-notes, .part-comment-top, .part-comment-before');
+    const notesEl = Array.from(hat.querySelectorAll('.js-public-beta-author-comment')).find(node => node.textContent.trim()) ||
+        Array.from(hat.querySelectorAll('.fanfic-hat-notes, .part-comment-top, .part-comment-before')).find(node => node.textContent.trim());
     if (notesEl) {
         const notesText = notesEl.textContent.trim();
-        if (notesText) info.notes = notesText;
+        if (notesText) {
+            info.notes = notesText;
+            const clone = notesEl.cloneNode(true);
+            clone.querySelectorAll('a[href]').forEach(link => {
+                const href = absoluteUrl(link.getAttribute('href'));
+                if (href) link.setAttribute('href', href);
+                else link.removeAttribute('href');
+            });
+            info.notesHtml = sanitizeHtml(clone.innerHTML);
+        }
     }
 
     // Dedication: look for dedication pattern (usually italic text or blockquote)
@@ -1294,19 +1384,22 @@ function extractWorkInfo(rootDoc) {
     });
 
     // Chapter list
-    const { partId: currentPartId } = getFicParams();
+    const { ficId, partId: currentPartId } = FicbookCore.readRoute(FicbookCore.documentUrl(doc)) || getFicParams();
     const partElements = doc.querySelectorAll('ul.list-of-fanfic-parts li.part');
     if (partElements.length > 0) {
-        info.chapters = parseChapterList(partElements, currentPartId);
+        info.chapters = parseChapterList(partElements, currentPartId, ficId);
     }
 
     if (info.chapters.length > 0) {
         info.firstChapterHref = info.chapters[0].href;
         const count = info.chapters.length;
-        info.chaptersCountLabel = `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'глава' : (count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20) ? 'главы' : 'глав')}`;
+        info.chaptersCountLabel = count === partElements.length
+            ? `${count} ${count % 10 === 1 && count % 100 !== 11 ? 'глава' : (count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20) ? 'главы' : 'глав')}`
+            : 'Не определено';
     } else {
-        info.chaptersCountLabel = '1 глава';
-        info.firstChapterHref = window.location.pathname;
+        const hasRootText = !currentPartId && !partElements.length && !!doc.querySelector('div#content.js-part-text');
+        info.chaptersCountLabel = hasRootText ? '1 глава' : 'Не определено';
+        info.firstChapterHref = hasRootText ? window.location.pathname : null;
     }
 
     return info;
@@ -1508,6 +1601,7 @@ function clearChapterProgress(ficId, partId) {
             if (activeMountedFicId === ficId && activeMountedPartId === targetPart) savePos(0);
         }).catch(error => console.warn('[Ficbook] Progress reset failed', error.name));
     }
+    globalThis.FicbookDownloads?.resetProgress(ficId,targetPart);
 }
 
 // --- api/comments.js ---
@@ -1525,11 +1619,13 @@ let contentScrollEl = null;
 // главу при SPA-переходах и даёт savePos дефолтный таргет
 let activeMountedPartId = null;
 let activeMountedFicId = null;
+let activeMountedPartTitle = '';
 // Гард: не перетирать позицию нулём/промежуточным значением, пока идёт
 // восстановление (шрифты/картинки устаканиваются, затем скролл-restore)
 let isRestoringPosition = false;
 
 function savePos() {
+    if (globalThis.FicbookDownloads?.restoringProgress()) return;
     if (isScrubberDragging) return;
     // Во время SPA-смены главы позиция не сохраняется: scroll ещё считает
     // старую главу, а storageKey (см. ниже) уже пересчитан на новую
@@ -1585,7 +1681,7 @@ function savePos() {
         localStorage.setItem(STORAGE_KEYS.chapterPos(curFicId, effectivePartId), clamped.toFixed(4));
         localStorage.setItem(STORAGE_KEYS.lastActive(curFicId), effectivePartId);
         FicbookCore.recordReading({ ficId: curFicId, partId: effectivePartId,
-            partTitle: document.querySelector('.title-area h2')?.textContent });
+            partTitle: activeMountedPartTitle });
         updateFurthestRead(curFicId, effectivePartId, clamped);
         // Баннер «Вернуться к чтению» больше не нужен когда пользователь
         // дочитал до furthest-точки (или дальше)
@@ -1594,6 +1690,7 @@ function savePos() {
             if (!furthest || (furthest.partId === effectivePartId && clamped >= furthest.pct - 0.05)) removeResumeBanner();
         }
     } catch (_) {}
+    void globalThis.FicbookDownloads?.syncProgress(curFicId);
 }
 
 function cancelPendingSave() {
@@ -1605,11 +1702,12 @@ function cancelPendingSave() {
 
 // Запоминает текущую смонтированную главу/работу — savePos берёт их как
 // дефолтный таргет, а navigateToChapter вычисляет покидаемую главу
-function setActiveMountedPart(partId, ficId = null, url = window.location.href) {
+function setActiveMountedPart(partId, ficId = null, url = window.location.href, header = scrapeChapterHeader(document)) {
     activeMountedPartId = partId || 'root';
     activeMountedFicId = ficId || getFicParams().ficId;
     activeMountedUrl = url;
-    const workTitle = document.querySelector('section.chapter-info h1, section.fanfic-hat h1')?.textContent;
+    activeMountedPartTitle = header.partTitle || '';
+    const workTitle = header.ficTitle;
     if (workTitle) FicbookCore.rememberWork({ ficId: activeMountedFicId, title: workTitle });
     positionTracker.bind(activeMountedFicId, activeMountedPartId, document.querySelector('#content'));
 }
@@ -1671,6 +1769,7 @@ function setupScrollPositionTracking() {
         } else {
             // Check the actual reader marker; a healthy return must not reload the document.
             if (isInitialized && !document.getElementById('m3-fab')) {
+                FicbookCore.setNavigationIntent(window.location.href);
                 location.reload();
             } else if (isInitialized) {
                 recalculateMetrics();
@@ -1898,13 +1997,15 @@ function closeFootnote() {
 // Сноска открывается с контентом (showFootnote), поэтому open в реестре
 // пустой — стек переключается через markOpen
 OverlayManager.register('footnote', {
+    element: () => footnoteDialogEl,
     open: () => {},
     close: () => setFootnoteOpen(false),
     isOpen: () => Boolean(footnoteDialogEl && footnoteDialogEl.classList.contains('open'))
 });
 
 function ensureFootnoteElements() {
-    if (footnoteDialogEl && footnoteScrimEl) return;
+    if (footnoteDialogEl?.isConnected && footnoteScrimEl?.isConnected) return;
+    footnoteDialogEl?.remove(); footnoteScrimEl?.remove();
 
     footnoteScrimEl = el('div', {
         className: 'm3-footnote-scrim',
@@ -1957,21 +2058,11 @@ function collectFootnotesFromPage(root = document) {
 
     // 1. Ficbook stores inline translations in a page script as textFootnotes object.
     // Read it before touching the DOM — script tags live outside root.
-    try {
-        const scripts = (root === document ? document : root).querySelectorAll('script:not([src])');
-        for (const s of scripts) {
-            const m = s.textContent.match(/const\s+textFootnotes\s*=\s*(\{[\s\S]*?\})/);
-            if (m) {
-                const data = JSON.parse(m[1]);
-                for (const [key, val] of Object.entries(data)) {
-                    footnotesMap.set(key, val);
-                    const numMatch = key.match(/(\d+)$/);
-                    if (numMatch) footnotesMap.set(numMatch[1], val);
-                }
-                break;
-            }
-        }
-    } catch (_) {}
+    for (const [key, val] of Object.entries(FicbookCore.footnoteData(root))) {
+        footnotesMap.set(key, val);
+        const numMatch = key.match(/(\d+)$/);
+        if (numMatch) footnotesMap.set(numMatch[1], val);
+    }
 
     // 2. Classic .part-footnotes nodes (other authors / older markup)
     const footnoteNodes = root.querySelectorAll(
@@ -2086,6 +2177,7 @@ function closePaletteDialog() {
 }
 
 OverlayManager.register('palette', {
+    element: () => paletteDialogEl,
     open: buildPaletteDialog,
     close: dismissPaletteDialog,
     isOpen: () => Boolean(paletteDialogEl && paletteDialogEl.classList.contains('is-open'))
@@ -2332,6 +2424,10 @@ function buildTextScrubber() {
     rangeInput.addEventListener('touchend', stopDrag);
     rangeInput.addEventListener('touchcancel', stopDrag);
     rangeInput.addEventListener('change', stopDrag);
+    const stopOnHidden = () => {
+        if (document.visibilityState === 'hidden' && isScrubberDragging) stopDrag();
+    };
+    document.addEventListener('visibilitychange', stopOnHidden);
 
     scrubberElements = {
         bubble,
@@ -2340,6 +2436,7 @@ function buildTextScrubber() {
         ticksContainer,
         rangeInput
     };
+    scrubberElements.dispose = () => document.removeEventListener('visibilitychange', stopOnHidden);
 
     return scrubberWrap;
 }
@@ -2487,7 +2584,7 @@ function buildConnectedNav(container) {
     // fic_nav_fresh_chapter would wipe the next chapter's saved position,
     // and fic_read_intent is only for entering the reader from the card.
     const { ficId } = getFicParams();
-    const cardHref = ficId ? `/readfic/${ficId}` : null;
+    const cardHref = ficId ? (globalThis.FicbookOffline ? globalThis.FicbookOffline.workUrl(ficId) : '/readfic/'+ficId) : null;
 
     return el('div', { className: 'm3-connected-group' }, [
         el('a', {
@@ -2558,6 +2655,7 @@ function closeTocSheet() {
 }
 
 OverlayManager.register('toc', {
+    element: () => tocSheetEl,
     open: openTocSheet,
     close: () => setTocSheetOpen(false),
     isOpen: () => Boolean(tocSheetEl && tocSheetEl.classList.contains('open'))
@@ -2630,7 +2728,8 @@ function buildTocSlider(totalChapters, onScrub) {
 }
 
 function ensureTocSheet() {
-    if (tocSheetEl && tocScrimEl) return;
+    if (tocSheetEl?.isConnected && tocScrimEl?.isConnected) return;
+    tocSheetEl?.remove(); tocScrimEl?.remove();
 
     tocScrimEl = el('div', {
         className: 'm3-bottom-sheet-scrim',
@@ -2730,7 +2829,7 @@ async function openTocSheet({ forceRefresh = false } = {}) {
     let currentIndex = 1;
 
     chapters.forEach((ch, idx) => {
-        const isCurrent = Boolean(ch.partId && currentPartId && ch.partId === currentPartId);
+        const isCurrent = Boolean(ch.partId && ch.partId === (currentPartId || 'root'));
 
         let savedPct = 0;
         try {
@@ -2796,9 +2895,10 @@ async function openTocSheet({ forceRefresh = false } = {}) {
 
         const item = el('a', {
             className: `m3-ch-item${isCurrent ? ' is-selected' : ''}`,
-            attrs: { href: ch.href },
+            attrs: { href: ch.href, 'aria-disabled': globalThis.FicbookOffline && !ch.saved ? 'true' : null },
             events: {
                 click: (e) => {
+                    if (globalThis.FicbookOffline && !ch.saved) { e.preventDefault(); return; }
                     // SPA-переход: шторка закрывается через менеджер оверлеев,
                     // страница не перезагружается
                     e.preventDefault();
@@ -2908,6 +3008,7 @@ function closeSettingsSheet() {
 }
 
 OverlayManager.register('settings', {
+    element: () => settingsSheetEl,
     open: showSettingsSheet,
     close: hideSettingsSheet,
     isOpen: isSettingsSheetOpen
@@ -3175,11 +3276,11 @@ function buildAutoGridToolbar() {
 function openSettingsSheet() {
     // Sheet построена отложенно (requestIdleCallback из main.js); при
     // раннем клике по FAB — принудительная синхронная сборка
-    if (!settingsSheetEl || !settingsScrimEl) {
+    if (!settingsSheetEl?.isConnected || !settingsScrimEl?.isConnected) {
         if (typeof ensureSettingsSheetBuilt === 'function') {
             ensureSettingsSheetBuilt();
         }
-        if (!settingsSheetEl || !settingsScrimEl) return;
+        if (!settingsSheetEl?.isConnected || !settingsScrimEl?.isConnected) return;
     }
     // Взаимоисключение (например, закрытие открытого оглавления) делает
     // OverlayManager — жёсткий вызов closeTocSheet больше не нужен
@@ -3248,6 +3349,7 @@ function closeTapZonesDialog() {
 }
 
 OverlayManager.register('tap-zones', {
+    element: () => tapZonesDialogEl,
     open: buildTapZonesDialog,
     close: dismissTapZonesDialog,
     isOpen: () => Boolean(tapZonesDialogEl && tapZonesDialogEl.classList.contains('is-open'))
@@ -3465,6 +3567,9 @@ function initPagedZones() {
     let touchStartY = 0;
     let touchStartTime = 0;
     let isSwipeGesture = false;
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') { isSwipeGesture = false; delete pagedZonesEl.dataset.swiped; }
+    });
 
     pagedZonesEl.addEventListener('touchstart', (e) => {
         if (settings.get('readingMode') !== 'paged' || e.touches.length !== 1) return;
@@ -3820,6 +3925,9 @@ function initPullNavigate() {
     });
 
     window.addEventListener('touchcancel', resetIndicator);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') resetIndicator();
+    });
 }
 
 // --- engine/spa-nav.js ---
@@ -3844,6 +3952,13 @@ const CHAPTER_FETCH_TIMEOUT_MS = 30000;
 // embeds its depth index in the state object so popstate can restore the
 // exact counter regardless of whether the user went back or forward.
 let spaHistoryDepth = 0;
+let failedChapterRequest = null;
+window.addEventListener('ficbook-retry-reading', event => {
+    if (!failedChapterRequest) return;
+    event.preventDefault(); if (isNavigating) return;
+    const request = failedChapterRequest; failedChapterRequest = null;
+    void navigateToChapter(request.href, request.options);
+});
 
 async function navigateToChapter(targetHref, { pushHistory = true, restorePosition = false, restorePct = null } = {}) {
     const href = absoluteUrl(targetHref);
@@ -3862,7 +3977,8 @@ async function navigateToChapter(targetHref, { pushHistory = true, restorePositi
     savePos();
     positionTracker.cancel();
     isNavigating = true; isSpaNavigating = true;
-    wrapper.style.opacity = '0.3';
+    if (!globalThis.FicbookOffline) wrapper.style.opacity = '0.3';
+    let presentationTicket = null;
     let leaving = false;
     let pct = restorePct === null ? null : FicbookCore.clampPct(restorePct);
     if (pct === null && restorePosition) {
@@ -3874,7 +3990,12 @@ async function navigateToChapter(targetHref, { pushHistory = true, restorePositi
         const canonical = FicbookCore.readRoute(result.url);
         const newContent = result.doc.querySelector('div#content.js-part-text');
         if (!newContent || !canonical || canonical.ficId !== target.ficId || canonical.partId !== target.partId) {
+            if (FicbookCore.offlineAvailable()) throw new Error('Сайт не вернул текст главы. Можно повторить загрузку или открыть Скачанное');
             leaving = true; navigateFull(result.url, { fresh: pct === null, pct }); return;
+        }
+        if (globalThis.FicbookOffline) {
+            presentationTicket=await globalThis.FicbookOffline.holdPresentation();
+            if (token !== navigationGeneration || controller.signal.aborted) return;
         }
         collectFootnotesFromPage(result.doc);
         newContent.querySelectorAll(AD_CLEANUP_SELECTOR).forEach(node => node.remove());
@@ -3887,7 +4008,7 @@ async function navigateToChapter(targetHref, { pushHistory = true, restorePositi
         if (oldContent) wrapper.replaceChild(newContent, oldContent); else wrapper.appendChild(newContent);
         setupFootnoteInterception(newContent);
         rebindContentScrollListener(newContent);
-        setActiveMountedPart(target.partId, target.ficId, href);
+        setActiveMountedPart(target.partId, target.ficId, href, scrapeChapterHeader(result.doc));
         markActiveChapter(target.ficId, target.partId);
         rebindResizeObserver(newContent);
         const navContainer = result.doc.querySelector('.navigation-to-fanfic-parts-container');
@@ -3897,14 +4018,24 @@ async function navigateToChapter(targetHref, { pushHistory = true, restorePositi
         if (parts.length) seedChaptersCacheFromCard(target.ficId, parseChapterList(parts, target.partId));
         await applyReadingMode(settings.get('readingMode'), { preservePosition: false });
         await restoreScrollToPct(pct ?? 0);
+        failedChapterRequest = null;
+        window.dispatchEvent(new Event('ficbook-offline-clear'));
     } catch (error) {
         if (token !== navigationGeneration || controller.signal.aborted) return;
+        if (globalThis.FicbookOffline || error.offlineUnavailable || FicbookCore.offlineAvailable()) {
+            failedChapterRequest = { href, options:{ pushHistory, restorePosition, restorePct } };
+            if (!pushHistory && activeMountedUrl) history.replaceState(history.state, '', activeMountedUrl);
+            window.dispatchEvent(new CustomEvent('ficbook-offline-error', { detail:error.message }));
+            return;
+        }
         console.warn('[Ficbook] Chapter load failed; using normal navigation', error.name || 'Error');
         leaving = true; navigateFull(href, { fresh: pct === null, pct });
     } finally {
         if (token === navigationGeneration && !leaving) {
             isNavigating = false; isSpaNavigating = false; navigationAbort = null;
             wrapper.style.opacity = '1';
+            if (globalThis.FicbookOffline && presentationTicket !== null && presentationTicket !== undefined)
+                void globalThis.FicbookOffline.presentationReady(presentationTicket);
             maybeShowResumeBanner();
         }
     }
@@ -4113,15 +4244,51 @@ function buildCardPromo(promoHtml) {
 }
 
 // Author notes section
-function buildCardNotes(notes) {
-    if (!notes) return null;
-
-    return el('section', { className: 'm3-card-section' }, [
+function buildCardNotes(notesHtml, expanded = false) {
+    if (!notesHtml) return null;
+    const notesText = el('div', { className: 'm3-card-notes-text m3-card-description-text' });
+    notesText.innerHTML = sanitizeHtml(notesHtml);
+    let id = 'm3-card-author-notes';
+    while (document.getElementById(id)) id += '-view';
+    notesText.id = id;
+    const toggle = el('button', {
+        className: 'm3-card-link-action',
+        attrs: { type:'button', 'aria-controls':id },
+        events: { click: () => { expanded = !expanded; refresh(); } }
+    });
+    toggle.hidden = true;
+    const section = el('section', { className: 'm3-card-section', attrs: { 'data-m3-card-notes':'true' } }, [
         el('div', { className: 'm3-card-section-row' }, [
-            el('span', { className: 'm3-card-section-title', text: 'Примечания' })
+            el('span', { className: 'm3-card-section-title', text: 'Примечания' }), toggle
         ]),
-        el('div', { className: 'm3-card-notes-text', text: notes })
+        notesText
     ]);
+    function refresh() {
+        if (!section.isConnected) return;
+        const lineHeight = parseFloat(getComputedStyle(notesText).lineHeight) || 20;
+        toggle.hidden = notesText.scrollHeight <= lineHeight * 3 + 1;
+        notesText.classList.toggle('expanded', expanded);
+        toggle.textContent = expanded ? 'Свернуть' : 'Ещё';
+        toggle.setAttribute('aria-expanded', String(expanded));
+        toggle.setAttribute('aria-label', expanded ? 'Свернуть примечания' : 'Раскрыть примечания');
+    }
+    // Keyboard focus must reveal links below the collapsed preview.
+    notesText.addEventListener('focusin', () => { expanded = true; refresh(); });
+    let resizeCleanup = observeResize(notesText, refresh);
+    const pause = () => resizeCleanup();
+    const resume = () => {
+        pause();
+        if (section.isConnected) { resizeCleanup = observeResize(notesText, refresh); refresh(); }
+    };
+    window.addEventListener('pagehide', pause);
+    window.addEventListener('pageshow', resume);
+    section._notesCleanup = () => {
+        pause();
+        window.removeEventListener('pagehide', pause);
+        window.removeEventListener('pageshow', resume);
+    };
+    requestAnimationFrame(refresh);
+    return section;
 }
 
 // Dedication section
@@ -4136,7 +4303,7 @@ function buildCardDedication(dedication) {
 // Awards list section
 // Top app bar: exit to plain ficbook, download, share. Fixed to viewport
 // top so it survives card scroll. Share copies the URL and shows a snackbar.
-function showCardSnackbar(text) {
+function showCardSnackbar(text, duration = 2200) {
     const existing = document.querySelector('.m3-card-snackbar');
     if (existing) existing.remove();
 
@@ -4146,16 +4313,19 @@ function showCardSnackbar(text) {
     setTimeout(() => {
         snackbar.classList.remove('visible');
         setTimeout(() => snackbar.remove(), 250);
-    }, 2200);
+    }, duration);
 }
 
-function buildCardTopBar(workInfo) {
+window.addEventListener('ficbook-download-error', event => showCardSnackbar(String(event.detail),8000));
+
+function buildCardTopBar() {
     const exitBtn = el('button', {
         className: 'm3-card-top-bar-btn',
         attrs: { type: 'button', 'aria-label': 'Выйти из читалки' },
         events: {
             click: () => {
                 let preUrl = null;
+                if (globalThis.FicbookOffline) { window.location.href=globalThis.FicbookOffline.libraryUrl; return; }
                 try { preUrl = sessionStorage.getItem(STORAGE_KEYS.preReaderUrl); } catch (_) {}
                 // preUrl === null  → key never written (unknown entry point)
                 // preUrl === ''    → explicit "no referrer" (opened via deep link)
@@ -4176,15 +4346,15 @@ function buildCardTopBar(workInfo) {
 
     const rightActions = [];
 
-    // TODO: download dialog in GeckoView — hidden for now
-    if (false && workInfo.downloadHref) {
-        rightActions.push(el('a', {
-            className: 'm3-card-top-bar-btn',
-            attrs: { href: workInfo.downloadHref, 'aria-label': 'Скачать фанфик' }
-        }, [createSvgIcon(ICONS.download)]));
-    }
-
+    const downloadIcon = createSvgIcon(ICONS.download);
+    downloadIcon.setAttribute('aria-hidden','true'); downloadIcon.setAttribute('focusable','false');
     rightActions.push(el('button', {
+        className: 'm3-card-top-bar-btn m3-offline-download',
+        attrs: { type:'button', disabled:true, 'aria-label':'Скачать', title:'Скачать' }
+    }, [downloadIcon]));
+    if (globalThis.FicbookOffline) rightActions.pop();
+
+    if (!globalThis.FicbookOffline) rightActions.push(el('button', {
         className: 'm3-card-top-bar-btn',
         attrs: { type: 'button', 'aria-label': 'Поделиться ссылкой' },
         events: {
@@ -4384,9 +4554,10 @@ function ensureChaptersRendered() {
         workInfo.chapters.forEach((ch) => {
             fragment.appendChild(el('a', {
                 className: `m3-card-dock-chapter${resumeTarget && resumeTarget.chapter.partId === ch.partId ? ' is-resume' : ''}`,
-                attrs: { href: ch.href },
+                attrs: { href: ch.href, 'aria-disabled': globalThis.FicbookOffline && !ch.saved ? 'true' : null },
                 events: {
-                    click: () => {
+                    click: (event) => {
+                        if (globalThis.FicbookOffline && !ch.saved) { event.preventDefault(); showCardSnackbar('Глава ещё не скачана'); return; }
                         // Deliberate chapter choice = fresh start (consistent
                         // with the reader TOC behavior)
                         setReadIntent(ch.href, { fresh: true });
@@ -4400,7 +4571,7 @@ function ensureChaptersRendered() {
     } else {
         fragment.appendChild(el('div', {
             className: 'm3-card-dock-chapters-empty',
-            text: 'Единая глава — нажмите «Читать»'
+            text: workInfo.firstChapterHref ? 'Единая глава — нажмите «Читать»' : 'Список глав пока недоступен'
         }));
     }
 
@@ -4560,6 +4731,36 @@ function bindDockGestures(dockEl) {
     let lastMoveTime = 0;
     let velocity = 0;
     let isDragging = false;
+    let hasMoved = false;
+    let startExpanded = false;
+    let touchId = null;
+    let ghostTimer = null;
+
+    const clearDragStyles = () => {
+        dockEl.classList.remove('is-dragging');
+        dockEl.style.willChange = '';
+        dockEl.style.transition = '';
+        dockEl.style.height = '';
+        if (cardDockState.scrim) {
+            cardDockState.scrim.style.transition = '';
+            cardDockState.scrim.style.visibility = '';
+            cardDockState.scrim.style.opacity = '';
+        }
+    };
+    const finish = (cancelled = false) => {
+        if (!isDragging) return;
+        isDragging = false;
+        if (!hasMoved) { clearDragStyles(); return; }
+        const { collapsedH, expandedH } = dockEl._dragMetrics;
+        const midpoint = collapsedH + (expandedH - collapsedH) / 2;
+        const height = dockEl.getBoundingClientRect().height;
+        const expand = cancelled ? startExpanded : velocity < -0.5 ? true : velocity > 0.5 ? false : height > midpoint;
+        clearDragStyles();
+        setCardDockExpanded(expand);
+        dockEl.dataset.gestureJustEnded = '1';
+        clearTimeout(ghostTimer);
+        ghostTimer = setTimeout(() => delete dockEl.dataset.gestureJustEnded, 50);
+    };
 
     const inHeader = (target) => {
         const node = target instanceof Element ? target : target?.parentElement;
@@ -4567,32 +4768,38 @@ function bindDockGestures(dockEl) {
     };
 
     const onTouchStart = (e) => {
-        if (!e.touches || e.touches.length !== 1) return;
+        if (!e.touches || e.touches.length !== 1) { finish(true); return; }
+        finish(true);
+        clearTimeout(ghostTimer);
+        delete dockEl.dataset.gestureJustEnded;
         // Buttons, the read pill and chapter links keep their taps
         if (e.target.closest('button, a')) return;
         if (!inHeader(e.target)) return;
 
         startY = lastY = e.touches[0].clientY;
-        startHeight = dockEl.offsetHeight;
-        const collapsedH = startHeight;
-        const expandedH = 0.65 * window.innerHeight;
+        touchId = e.touches[0].identifier;
+        startHeight = dockEl.getBoundingClientRect().height;
+        startExpanded = dockEl.classList.contains('expanded');
+        // Measure in the card's CSS scope: the collapsed token includes safe
+        // area padding, and vh can differ from innerHeight when a keyboard opens.
+        const probe = document.createElement('div');
+        probe.style.cssText = 'position:fixed;left:-9999px;top:0;width:0;height:var(--card-dock-collapsed,70px);visibility:hidden;pointer-events:none;';
+        dockEl.parentElement.appendChild(probe);
+        const collapsedHeight = probe.getBoundingClientRect().height;
+        probe.style.height = '65vh';
+        const expandedH = probe.getBoundingClientRect().height;
+        probe.remove();
+        const collapsedH = Math.min(collapsedHeight || 70, expandedH);
         velocity = 0;
         lastMoveTime = e.timeStamp;
         isDragging = true;
-        dockEl.classList.add('is-dragging');
-        // Compositor promotion: высота будет меняться каждый touchmove —
-        // фиксируем слой заранее, чтобы drag не вызывал layout thrashing
-        dockEl.style.willChange = 'height';
-        dockEl.style.transition = 'none';
-        if (cardDockState.scrim) {
-            cardDockState.scrim.style.transition = 'none';
-            cardDockState.scrim.style.visibility = 'visible';
-        }
+        hasMoved = false;
         dockEl._dragMetrics = { collapsedH, expandedH };
     };
 
     const onTouchMove = (e) => {
-        if (!isDragging || !e.touches || e.touches.length !== 1) return;
+        if (!isDragging) return;
+        if (!e.touches || e.touches.length !== 1 || e.touches[0].identifier !== touchId) { finish(true); return; }
         const y = e.touches[0].clientY;
 
         const dt = e.timeStamp - lastMoveTime;
@@ -4605,7 +4812,19 @@ function bindDockGestures(dockEl) {
 
         const { collapsedH, expandedH } = dockEl._dragMetrics;
         const dy = y - startY;
-        const h = Math.min(expandedH, Math.max(0, startHeight - dy));
+        // A tap or small finger jitter must not interrupt an ongoing animation.
+        if (!hasMoved && Math.abs(dy) < 6) return;
+        if (!hasMoved) {
+            hasMoved = true;
+            dockEl.classList.add('is-dragging');
+            dockEl.style.willChange = 'height';
+            dockEl.style.transition = 'none';
+            if (cardDockState.scrim) {
+                cardDockState.scrim.style.transition = 'none';
+                cardDockState.scrim.style.visibility = 'visible';
+            }
+        }
+        const h = Math.min(expandedH, Math.max(collapsedH, startHeight - dy));
         dockEl.style.height = `${h}px`;
 
         if (cardDockState.scrim) {
@@ -4616,50 +4835,32 @@ function bindDockGestures(dockEl) {
     };
 
     const onTouchEnd = (e) => {
-        if (!isDragging) return;
-        isDragging = false;
-
-        const { collapsedH, expandedH } = dockEl._dragMetrics;
-        const currentHeight = dockEl.offsetHeight;
-        const midpoint = collapsedH + (expandedH - collapsedH) / 2;
-        // Fling: fast movement (velocity in px/ms; up is negative)
-        const flickUp = velocity < -0.5;
-        const flickDown = velocity > 0.5;
-
-        let expand;
-        if (e.type === 'touchcancel') {
-            // Cancel: snap back to the pre-drag state
-            expand = startHeight > midpoint;
-        } else if (flickUp) {
-            expand = true;
-        } else if (flickDown) {
-            expand = false;
-        } else {
-            expand = currentHeight > midpoint;
-        }
-
-        dockEl.classList.remove('is-dragging');
-        // will-Change снимается вместе с остальным drag-состоянием —
-        // постоянный слой утекает памятью на простаивающем доке
-        dockEl.style.willChange = '';
-        dockEl.style.transition = '';
-        dockEl.style.height = '';
-        if (cardDockState.scrim) {
-            cardDockState.scrim.style.transition = '';
-            cardDockState.scrim.style.visibility = '';
-            cardDockState.scrim.style.opacity = '';
-        }
-        setCardDockExpanded(expand);
-
-        // Insurance against the synthetic click landing on the toggle
-        dockEl.dataset.gestureJustEnded = '1';
-        setTimeout(() => delete dockEl.dataset.gestureJustEnded, 50);
+        if (e.type === 'touchcancel') { finish(true); return; }
+        if (e.changedTouches && !Array.from(e.changedTouches).some(t => t.identifier === touchId)) return;
+        finish();
     };
 
     dockEl.addEventListener('touchstart', onTouchStart, { passive: true });
     dockEl.addEventListener('touchmove', onTouchMove, { passive: true });
     dockEl.addEventListener('touchend', onTouchEnd);
     dockEl.addEventListener('touchcancel', onTouchEnd);
+    const cancelDrag = () => finish(true);
+    const cancelWhenHidden = () => {
+        if (document.visibilityState === 'hidden') finish(true);
+    };
+    window.addEventListener('pagehide', cancelDrag);
+    window.addEventListener('resize', cancelDrag, { passive:true });
+    document.addEventListener('visibilitychange', cancelWhenHidden);
+    dockEl._dragCleanup = () => {
+        finish(true); clearTimeout(ghostTimer);
+        dockEl.removeEventListener('touchstart', onTouchStart);
+        dockEl.removeEventListener('touchmove', onTouchMove);
+        dockEl.removeEventListener('touchend', onTouchEnd);
+        dockEl.removeEventListener('touchcancel', onTouchEnd);
+        window.removeEventListener('pagehide', cancelDrag);
+        window.removeEventListener('resize', cancelDrag);
+        document.removeEventListener('visibilitychange', cancelWhenHidden);
+    };
 }
 
 function buildCardDock(workInfo, resumeTarget) {
@@ -4673,13 +4874,21 @@ function buildCardDock(workInfo, resumeTarget) {
 
     const readPill = el('a', {
         className: 'm3-card-dock-read-pill',
-        attrs: { href: pillHref, 'aria-label': isResume ? 'Продолжить чтение' : 'Читать' },
+        attrs: { href: pillHref, 'aria-label': pillHref === '#' ? 'Список глав' : (isResume ? 'Продолжить чтение' : 'Читать'), 'data-read-unavailable': pillHref === '#' ? 'true' : 'false' },
         events: {
-            click: () => {
-                setReadIntent(pillHref, { fresh: !isResume, pct: isResume ? resumeTarget.pct : null });
+            click: (event) => {
+                const resume = dockLazyState.resumeTarget;
+                const target = resume?.chapter.href || workInfo.firstChapterHref;
+                if (!target) {
+                    event.preventDefault();
+                    setDockTab('chapters');
+                    setCardDockExpanded(true);
+                    return;
+                }
+                setReadIntent(target, { fresh: !resume, pct: resume ? resume.pct : null });
             }
         }
-    }, [isResume ? 'Продолжить' : 'Читать']);
+    }, [pillHref === '#' ? 'Главы' : (isResume ? 'Продолжить' : 'Читать')]);
 
     const menuBtn = el('button', {
         className: 'm3-card-dock-icon-btn is-active-tab',
@@ -4764,6 +4973,7 @@ function buildCardDock(workInfo, resumeTarget) {
         el('div', { className: 'm3-card-dock-btn-group' }, [menuBtn, feedbackBtn, collectionsBtn]),
         readPill
     ]);
+    if (globalThis.FicbookOffline) { feedbackBtn.disabled=true; collectionsBtn.disabled=true; }
 
     // "Прочитано" action pill: shown only when the native Vue button was found
     {
@@ -4901,12 +5111,12 @@ function buildCardPromoCarousel(promoCards) {
 // button from the phase 2 stub.
 function buildCardPage(workInfo, resumeTarget) {
     return el('div', { className: 'm3-card-page' }, [
-        buildCardTopBar(workInfo),
+        buildCardTopBar(),
         buildCardHero(workInfo),
         buildCardMetadata(workInfo),
         buildCardPromo(workInfo.promoHtml),
         buildCardDescription(workInfo.summaryHtml),
-        buildCardNotes(workInfo.notes),
+        buildCardNotes(workInfo.notesHtml),
         buildCardDedication(workInfo.dedication),
         buildCardTags(workInfo.tags),
         buildCardPromoCarousel(workInfo.promoCards)
@@ -4968,8 +5178,24 @@ function checkMetadataTruncation() {
     grid._roCleanup = observeResize(grid, measure);
 }
 
+function findCardResumeTarget(ficId, workInfo) {
+    if (!workInfo.firstChapterHref) return null;
+    const local=globalThis.FicbookOffline?.cardInfo?.();
+    if (local) { const chapter=workInfo.chapters.find(ch=>ch.partId===local.resumePart && ch.saved); return chapter ? {chapter,pct:local.resumePct} : null; }
+    // A root intent may have reached the fallback before its text/list arrived.
+    // Preserve its exact position in memory, without writing reading history or
+    // assigning root progress to an arbitrary chapter of a multi-chapter work.
+    const intent = initialNavigationIntent;
+    if (intent?.read && intent.fresh) return null;
+    if (workInfo.chaptersCountLabel === '1 глава' && intent?.read && intent.pct > MIN_SCROLL_PCT) {
+        return { chapter: workInfo.chapters[0] || { partId:'root', href:workInfo.firstChapterHref, title:'Читать', index:1 }, pct:intent.pct };
+    }
+    return findResumeChapter(ficId, workInfo.chapters);
+}
+
 function initBookCard() {
     if (bookCardInitialized || document.getElementById('m3-book-card-root')) return;
+    holdPresentation();
 
     // Card init is a deliberate navigation target, never a position restore
     try {
@@ -4978,12 +5204,14 @@ function initBookCard() {
 
     const { ficId } = getFicParams();
     const workInfo = extractWorkInfo(document);
+    const local=globalThis.FicbookOffline?.cardInfo?.();
+    if (local) Object.assign(workInfo,local);
     FicbookCore.rememberWork({ ficId: getFicParams().ficId, title: workInfo.title, coverUrl: workInfo.coverUrl });
 
     // Seed the shared chapter cache so the reader TOC skips its fetch
     seedChaptersCacheFromCard(ficId, workInfo.chapters);
 
-    const resumeTarget = findResumeChapter(ficId, workInfo.chapters);
+    const resumeTarget = findCardResumeTarget(ficId, workInfo);
 
     const cardRoot = el('div', { attrs: { id: 'm3-book-card-root' } }, [
         buildCardPage(workInfo, resumeTarget),
@@ -5006,11 +5234,18 @@ function initBookCard() {
     }
 
     // Esc collapses the dock (card page has no other overlays in v1)
-    window.addEventListener('keydown', (e) => {
+    const cardKeydown = (e) => {
         if (e.key === 'Escape' && isCardDockExpanded()) {
             setCardDockExpanded(false);
         }
-    });
+    };
+    window.addEventListener('keydown', cardKeydown);
+    cardRoot._cleanup = () => {
+        window.removeEventListener('keydown', cardKeydown);
+        cardRoot.querySelector('.m3-card-metadata')?._roCleanup?.();
+        cardRoot.querySelector('[data-m3-card-notes]')?._notesCleanup?.();
+        cardDockState.root?._dragCleanup?.();
+    };
 
     // If «Продолжить» exists, make sure the chapter is visible when the
     // user expands the dock — chapters render lazily on first expansion,
@@ -5032,16 +5267,63 @@ function initBookCard() {
     }
 
     checkMetadataTruncation();
-    const sourceHat = document.querySelector('section.fanfic-hat');
-    if (sourceHat) {
+    {
         let pending = false;
-        const observer = new MutationObserver(() => {
+        const observer = new MutationObserver(mutations => {
+            // Ignore our own overlays and unrelated site mutations. A chapter
+            // list can be mounted or replaced outside the original work hat.
+            const relevant = 'section.fanfic-hat, section.chapter-info, ul.list-of-fanfic-parts, #content';
+            if (!mutations.some(m => !cardRoot.contains(m.target) && (
+                m.target.closest?.(relevant) || m.target.parentElement?.closest(relevant) ||
+                Array.from(m.addedNodes).some(n => n.nodeType === 1 && (n.matches(relevant) || n.querySelector(relevant)))
+            ))) return;
             if (pending) return;
             pending = true;
             requestAnimationFrame(() => {
                 pending = false;
                 if (!cardRoot.isConnected) { observer.disconnect(); return; }
                 const live = extractWorkInfo(document);
+                FicbookCore.rememberWork({ ficId, title:live.title, coverUrl:live.coverUrl });
+                if (workInfo.notesHtml !== live.notesHtml) {
+                    const previous = cardRoot.querySelector('[data-m3-card-notes]');
+                    const expanded = previous?.querySelector('button')?.getAttribute('aria-expanded') === 'true';
+                    const next = buildCardNotes(live.notesHtml, expanded);
+                    previous?._notesCleanup?.();
+                    if (previous) {
+                        if (next) previous.replaceWith(next);
+                        else previous.remove();
+                    } else if (next) {
+                        const body = cardRoot.querySelector('.m3-card-page');
+                        const following = Array.from(body.children).find(node =>
+                            node.matches('.m3-card-dedication, .m3-card-promo-carousel-wrap') || node.querySelector('.m3-card-tags'));
+                        body.insertBefore(next, following || null);
+                    }
+                    workInfo.notes = live.notes;
+                    workInfo.notesHtml = live.notesHtml;
+                }
+                const chaptersChanged = JSON.stringify([workInfo.chapters, workInfo.firstChapterHref, workInfo.chaptersCountLabel]) !==
+                    JSON.stringify([live.chapters, live.firstChapterHref, live.chaptersCountLabel]);
+                if (chaptersChanged) {
+                    workInfo.chapters = live.chapters;
+                    workInfo.firstChapterHref = live.firstChapterHref;
+                    workInfo.chaptersCountLabel = live.chaptersCountLabel;
+                    seedChaptersCacheFromCard(ficId, live.chapters);
+                    dockLazyState.resumeTarget = findCardResumeTarget(ficId, live);
+                    const resume = dockLazyState.resumeTarget;
+                    const pill = cardRoot.querySelector('.m3-card-dock-read-pill');
+                    pill.href = resume?.chapter.href || live.firstChapterHref || '#';
+                    pill.textContent = live.firstChapterHref ? (resume ? 'Продолжить' : 'Читать') : 'Главы';
+                    pill.setAttribute('aria-label', live.firstChapterHref ? (resume ? 'Продолжить чтение' : 'Читать') : 'Список глав');
+                    pill.setAttribute('data-read-unavailable', live.firstChapterHref ? 'false' : 'true');
+                    cardDockState.root.classList.toggle('has-chapters', live.chapters.length > 1);
+                    const countKey = Array.from(cardRoot.querySelectorAll('.m3-card-meta-key')).find(n => n.textContent === 'Главы');
+                    if (countKey?.nextElementSibling) countKey.nextElementSibling.textContent = live.chaptersCountLabel;
+                    if (dockLazyState.chaptersRendered) {
+                        dockLazyState.chaptersRendered = false;
+                        ensureChaptersRendered();
+                    }
+                    checkMetadataTruncation();
+                }
                 Object.assign(workInfo.stats, live.stats);
                 workInfo.readNode = live.readNode;
                 const read = cardRoot.querySelector('.m3-card-dock-read-action-pill');
@@ -5060,10 +5342,20 @@ function initBookCard() {
                 }
             });
         });
-        observer.observe(sourceHat, { childList: true, subtree: true, characterData: true, attributes: true });
-        window.addEventListener('pagehide', () => observer.disconnect(), { once: true });
+        const observe = () => observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true });
+        observe();
+        const pause = () => observer.disconnect();
+        window.addEventListener('pagehide', pause);
+        window.addEventListener('pageshow', observe);
+        const cleanup = cardRoot._cleanup;
+        cardRoot._cleanup = () => {
+            cleanup(); observer.disconnect();
+            window.removeEventListener('pagehide', pause);
+            window.removeEventListener('pageshow', observe);
+        };
     }
     bookCardInitialized = true;
+    FicbookCore.publishPageState();
 }
 
 // --- ui/resume-banner.js ---
@@ -5183,9 +5475,28 @@ let resizeObserverDisconnect = null;
 
 // Снятие anti-FOUC-щита (инъектируется первым модулем, core/anti-fouc.js):
 // вызывается, когда чистый DOM заменяет исходный.
+let revealScheduled = false, revealGeneration = 0;
+function holdPresentation() {
+    presentationReady = false; revealScheduled = false; revealGeneration++;
+    if (!antiFoucStyle.isConnected) (document.head || document.documentElement).appendChild(antiFoucStyle);
+}
 function revealAfterMount() {
     const shield = document.getElementById('m3-anti-fouc-shield');
-    if (shield) shield.remove();
+    if (!shield || revealScheduled) return;
+    revealScheduled = true;
+    const generation = revealGeneration;
+    const finish = () => {
+        if (presentationReady || generation !== revealGeneration) return;
+        if (isInitialized || isBookCardActive()) for (const sheet of [style,visibilityStyle]) {
+            if (!sheet.isConnected) (document.head || document.documentElement).appendChild(sheet);
+        }
+        presentationReady = true; shield.remove(); revealScheduled = false; clearTimeout(deadline);
+        void globalThis.FicbookOffline?.presentationReady();
+    };
+    // Let the mounted layout and its first measurements settle before exposing it.
+    // The deadline also works when background tabs do not receive animation frames.
+    const deadline = setTimeout(finish,250);
+    requestAnimationFrame(() => requestAnimationFrame(finish));
 }
 
 // Deferred UI path: settings sheet, pull-navigate gesture, cache warm —
@@ -5211,6 +5522,11 @@ function scheduleDeferredInit() {
 // build synchronously on demand so the FAB never no-ops.
 function ensureSettingsSheetBuilt() {
     runDeferredInit();
+    if (!settingsSheetEl?.isConnected || !settingsScrimEl?.isConnected) {
+        settingsSheetEl?.remove(); settingsScrimEl?.remove();
+        scrubberElements?.dispose?.();
+        buildSettingsSheet(mainNavContainerRef);
+    }
 }
 
 // Перепривязка ResizeObserver к новому #content при SPA-смене главы:
@@ -5262,6 +5578,7 @@ function initReaderMode() {
 
     const textContent = document.querySelector('#content');
     if (!textContent) return;
+    holdPresentation();
 
     if (domObserver) {
         domObserver.disconnect();
@@ -5310,9 +5627,7 @@ function initReaderMode() {
     document.head.appendChild(selectionStyle);
     const { ficId, partId } = getFicParams();
     rebindContentScrollListener(textContent);
-    setActiveMountedPart(partId, ficId);
-    revealAfterMount();
-
+    setActiveMountedPart(partId, ficId, window.location.href, headerInfo);
     // Инициализация подсистем интерфейса
     // (подписки настроек — после объявления всех модулей, поэтому без typeof-гардов)
     setupSettingsSubscriptions();
@@ -5323,7 +5638,7 @@ function initReaderMode() {
     mainNavContainerRef = mainNavContainer;
     scheduleDeferredInit();
 
-    void applyReadingMode(settings.get('readingMode'), { preservePosition: false });
+    const modeReady = applyReadingMode(settings.get('readingMode'), { preservePosition: false });
 
     rebindResizeObserver(textContent);
 
@@ -5339,6 +5654,8 @@ function initReaderMode() {
     const intent = initialNavigationIntent || FicbookCore.consumeNavigationIntent();
     const restoration = intent.fresh ? restoreScrollToPct(0)
         : intent.pct !== null ? restoreScrollToPct(intent.pct) : restoreScrollPosition(storageKey);
+    const revealDeadline = setTimeout(revealAfterMount,1000);
+    Promise.allSettled([modeReady,restoration]).then(() => { clearTimeout(revealDeadline); revealAfterMount(); });
 
     setupScrollPositionTracking();
     setupKeyboardShortcuts();
@@ -5346,6 +5663,7 @@ function initReaderMode() {
     // текущая позиция позади furthest-read точки)
     if (typeof markActiveChapter === 'function') markActiveChapter(ficId, partId);
     isInitialized = true;
+    FicbookCore.publishPageState();
     restoration.then(() => {
         if (!isSpaNavigating && !isNavigating && activeMountedFicId === ficId && activeMountedPartId === (partId || 'root')) {
             positionTracker.record(positionTracker.measure());
@@ -5358,13 +5676,13 @@ function initReaderMode() {
 // URL shape is primary; DOM presence resolves the one-part case where the
 // root /readfic/{ficId} URL serves the chapter text itself.
 function routePage() {
+    if (globalThis.FicbookOffline && !globalThis.FicbookOffline.sourceReady()) return false;
     // Парсер ещё не закончил: соскребать полусобранный DOM нельзя.
     // Роутинг повторно запускается по DOMContentLoaded (см. ниже) или
     // следующим срабатыванием MutationObserver после парсинга.
     if (document.readyState === 'loading') return false;
 
-    // One-shot read intent: consumed on every load, in every branch, so a
-    // stale flag can never leak into a later navigation
+    // Peek until a real UI is ready; delayed text must retain its resume intent.
     const hasReadIntent = consumeReadIntent();
 
     if (isInitialized || document.getElementById('clean-reader-container')) {
@@ -5380,9 +5698,25 @@ function routePage() {
     }
 
     const { state, ficId, partId } = detectPageState();
-    if (state === 'unknown' || (state === 'work' && hasReadIntent)) {
+    if (state === 'unknown') {
         style.remove(); revealAfterMount();
         return false;
+    }
+    if (state === 'work' && hasReadIntent) {
+        const info = extractWorkInfo(document);
+        const resume = FicbookCore.peekNavigationIntent().fresh ? null : findResumeChapter(ficId, info.chapters);
+        // A stale root record must never guess the first of several chapters.
+        // Follow only an existing saved chapter or a confirmed single chapter.
+        const target = resume?.chapter || (info.chaptersCountLabel === '1 глава' ? info.chapters[0] : null);
+        if (target?.partId && target.partId !== 'root') {
+            const intent = FicbookCore.consumeNavigationIntent();
+            const pct = info.chaptersCountLabel === '1 глава' && intent.pct !== null
+                ? intent.pct : (resume ? resume.pct : intent.pct);
+            setReadIntent(target.href, { fresh: intent.fresh, pct });
+            location.replace(target.href);
+            return true;
+        }
+        // Ambiguous/missing chapters still receive the styled work card.
     }
     initialNavigationIntent = FicbookCore.consumeNavigationIntent();
     if (!style.parentNode) (document.head || document.documentElement).appendChild(style);
@@ -5426,6 +5760,7 @@ function startDomObserver() {
 
     const hasRelevantNodes = (mutations) => {
         for (let i = 0; i < mutations.length; i++) {
+            if (mutations[i].type === 'attributes' && mutations[i].target.matches?.(ROUTE_TARGET_SELECTORS)) return true;
             const nodes = mutations[i].addedNodes;
             for (let j = 0; j < nodes.length; j++) {
                 const node = nodes[j];
@@ -5450,22 +5785,55 @@ function startDomObserver() {
         }
     });
     // documentElement (not body): at document-start the body may not exist yet
-    domObserver.observe(document.documentElement, { childList: true, subtree: true });
+    domObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] });
 
-    // Safety net: if the page never surfaces a routable DOM (unknown
-    // ficbook page structure, Cloudflare challenge, etc.), disconnect
-    // the observer and remove the anti-FOUC shield so the page is not
-    // invisible indefinitely. 2500ms is well above any realistic load time.
+    // Reveal unknown/challenge documents promptly, but keep the filtered
+    // observer alive: slow chapter text can arrive after this deadline.
     setTimeout(() => {
-        if (domObserver) {
-            domObserver.disconnect();
-            domObserver = null;
-        }
         if (!isInitialized && !isBookCardActive()) {
             style.remove();
             revealAfterMount();
         }
     }, 2500);
+    window.addEventListener('pagehide', () => {
+        domObserver?.disconnect();
+        domObserver = null;
+    }, { once: true });
+}
+
+// The site may replace its head or remove injected styles. Repair only an
+// already mounted app UI; verification and error pages remain native.
+{
+    const repairStyle = () => {
+        if (!presentationReady && !antiFoucStyle.isConnected) (document.head || document.documentElement).appendChild(antiFoucStyle);
+        if (isInitialized || isBookCardActive()) for (const sheet of [style,visibilityStyle]) {
+            if (!sheet.isConnected) (document.head || document.documentElement).appendChild(sheet);
+        }
+    };
+    let observedHead = null;
+    const observer = new MutationObserver(() => {
+        if (document.head && document.head !== observedHead) {
+            observedHead = document.head;
+            observer.observe(observedHead, { childList: true });
+        }
+        repairStyle();
+    });
+    const observe = () => {
+        observer.observe(document.documentElement, { childList: true });
+        observedHead = document.head;
+        if (observedHead) observer.observe(observedHead, { childList: true });
+        repairStyle();
+    };
+    observe();
+    window.addEventListener('pagehide', () => observer.disconnect());
+    window.addEventListener('pageshow', event => {
+        observe();
+        if (!routePage()) {
+            if (!globalThis.FicbookOffline || globalThis.FicbookOffline.sourceReady()) startDomObserver();
+        } else if (event.persisted && presentationReady && globalThis.FicbookOffline?.sourceReady()) {
+            void globalThis.FicbookOffline.presentationReady();
+        }
+    });
 }
 
 // Удаляем Vue-компонент модального баннера "скачай приложение".
@@ -5481,7 +5849,18 @@ function startDomObserver() {
     setTimeout(() => appAdsObs.disconnect(), 15000);
 }
 
-if (document.readyState === 'loading') {
+globalThis.FicbookDownloads?.setParser(extractWorkInfo);
+window.addEventListener('ficbook-native-settings', () => settings.reload());
+window.addEventListener('ficbook-native-progress', event => {
+    if (isInitialized && event.detail === activeMountedFicId && !isNavigating) {
+        void restoreScrollPosition(STORAGE_KEYS.chapterPos(activeMountedFicId, activeMountedPartId));
+    }
+});
+if (globalThis.FicbookOffline) {
+    globalThis.FicbookOffline.registerReader(routePage,()=>{
+        presentationReady=true; revealGeneration++; antiFoucStyle.remove();
+    });
+} else if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', () => {
         if (routePage()) return;
         // Целевой DOM не появился при парсинге — следим за SPA-дозагрузкой

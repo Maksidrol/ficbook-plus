@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Ficbook Material 3 Reader",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Material 3 Dark Reader for ficbook.net",
   "content_scripts": [
     {
@@ -9,7 +9,7 @@
         "*://ficbook.net/*",
         "*://*.ficbook.net/*"
       ],
-      "js": ["vendor/purify.min.js", "ficbook_core.js", "ficbook_progress.js", "ficbook_reader.js", "ficbook_home.js"],
+      "js": ["vendor/purify.min.js", "ficbook_core.js", "ficbook_progress.js", "ficbook_downloads.js", "ficbook_reader.js", "ficbook_home.js"],
       "run_at": "document_start"
     }
   ],

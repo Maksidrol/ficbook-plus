@@ -4,6 +4,10 @@ import android.net.Uri
 import java.util.Locale
 
 internal object UrlPolicy {
+    private val readingRoute = Regex("/readfic/[^/]+(?:/(?:[0-9]+|[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}))?/?")
+    fun readingPath(path: String?): Boolean = path != null && readingRoute.matches(path)
+    fun isReader(value: String): Boolean = isFicbook(value) && readingPath(httpUri(value)?.path)
+
     fun scheme(value: String): String? = runCatching {
         Uri.parse(value).scheme?.lowercase(Locale.ROOT)
     }.getOrNull()

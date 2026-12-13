@@ -5,9 +5,14 @@ const fs = require('node:fs'), path = require('node:path'), assert = require('no
 const dep = require('./dependencies.cjs');
 const root = path.resolve(__dirname, '..');
 const bundles = Object.fromEntries(['reader', 'home'].map(n => [n, fs.readFileSync(path.join(root, 'app/src/main/assets/ficbook_extension/ficbook_' + n + '.js'), 'utf8')]));
-const prerequisites = ['vendor/purify.min.js', 'ficbook_core.js', 'ficbook_progress.js'].map(name => fs.readFileSync(path.join(root, 'app/src/main/assets/ficbook_extension', name), 'utf8'));
-const exposedReader = bundles.reader.replace("if (document.readyState === 'loading') {", "window.__audit = { settings, navigateToChapter, getFicParams, savePos, clearChapterProgress, positionTracker, getPaginationMetrics, openPaletteDialog, closePaletteDialog, openSettingsSheet, openTocSheet, closeTocSheet, sanitizeHtml, extractWorkInfo, get isNavigating(){return isNavigating;}, get isSpaNavigating(){return isSpaNavigating;}, get activePart(){return activeMountedPartId;}, get cardSnapshot(){return dockLazyState.workInfo;} };\nif (document.readyState === 'loading') {").replace('} catch(e) { const s', '} catch(e) { window.__auditStartupError=String(e.stack); const s');
+const prerequisites = ['vendor/purify.min.js', 'ficbook_core.js', 'ficbook_progress.js', 'ficbook_downloads.js'].map(name => fs.readFileSync(path.join(root, 'app/src/main/assets/ficbook_extension', name), 'utf8'));
+const exposedReader = bundles.reader.replace("globalThis.FicbookDownloads?.setParser(extractWorkInfo);", "window.__audit = { settings, navigateToChapter, getFicParams, savePos, clearChapterProgress, positionTracker, getPaginationMetrics, openPaletteDialog, closePaletteDialog, openSettingsSheet, openTocSheet, closeTocSheet, sanitizeHtml, extractWorkInfo, get isNavigating(){return isNavigating;}, get isSpaNavigating(){return isSpaNavigating;}, get activePart(){return activeMountedPartId;}, get cardSnapshot(){return dockLazyState.workInfo;} };\nglobalThis.FicbookDownloads?.setParser(extractWorkInfo);").replace('} catch(e) { const s', '} catch(e) { window.__auditStartupError=String(e.stack); const s');
 const script = s => '<script>' + s.replaceAll('</script', '<\\/script') + '</script>';
+function selectBrowserCases(context) {
+  if (!process.env.FICBOOK_BROWSER_CASE_ONLY) return;
+  const pattern=new RegExp(process.env.FICBOOK_BROWSER_CASE_ONLY), run=context.test.bind(context);
+  context.test=(name,...args)=>pattern.test(name) ? run(name,...args) : Promise.resolve();
+}
 function chapter(part, { navigation = true } = {}) {
   return '<section class="chapter-info"><h1 class="heading">Audit work</h1></section><div class="title-area"><h2>Part ' + part + '</h2></div>' +
     (navigation ? '<div class="navigation-to-fanfic-parts-container">' + (part > 1 ? '<a class="btn-prev" href="/readfic/123/' + (part - 1) + '#part_content">Назад</a>' : '') + (part < 3 ? '<a class="btn-next" href="/readfic/123/' + (part + 1) + '#part_content">Вперёд</a>' : '') + '</div>' : '') +
@@ -113,6 +118,8 @@ async function verifyHomeResumeRoundTrip({ page, errors }) {
   async function assertHome(part, pct) {
     assert.equal(await page.locator('.m3-resume-card').count(), 1);
     assert((await page.locator('.m3-resume-card').getAttribute('href')).endsWith('/' + part));
+    assert.equal(await page.locator('.m3-resume-text > span').textContent(), 'Part ' + part);
+    assert.equal(await page.locator('.m3-resume-cover').getAttribute('data-src'), 'https://assets.teinon.net/cover.jpg');
     assert(Math.abs(await page.evaluate(() => FicbookCore.readReadingHistory()[0].pct) - pct) < 0.025);
   }
   await assertHome('3', outgoing);
@@ -142,6 +149,49 @@ async function verifyHomeResumeRoundTrip({ page, errors }) {
   assert.deepEqual(errors, []);
 }
 
+async function verifyIconFeedback(page, target) {
+  await page.bringToFront();
+  await page.waitForFunction(()=>document.hasFocus());
+  // Hit-test the control, then hold a touch pointer through the real DOM pipeline.
+  // Real tap/click navigation is checked by the caller; releasing off the control
+  // lets this check inspect feedback without invoking its action.
+  await target.scrollIntoViewIfNeeded();await page.mouse.move(5,80);await page.mouse.up();
+  const state=()=>target.evaluate(n=>{const css=getComputedStyle(n),svg=n.closest('.m3-nav-slot')?.querySelector(':scope>.m3-nav-placeholder svg') || n.querySelector('svg');return {background:css.backgroundColor,shadow:css.boxShadow,transform:css.transform,icon:svg?getComputedStyle(svg).fill:css.color,active:n.hasAttribute('data-m3-icon-pressed')};});
+  const before=await state();const box=await target.boundingBox();assert(box);
+  const hit=await target.evaluate((n,box)=>{const node=document.elementFromPoint(box.x+box.width/2,box.y+box.height/2);return {reachable:node===n||n.contains(node),hit:node?.outerHTML?.slice(0,500)};},box);
+  assert(hit.reachable,JSON.stringify(hit));
+  const touch={pointerId:91,pointerType:'touch',isPrimary:true,button:0,buttons:1,clientX:box.x+box.width/2,clientY:box.y+box.height/2};
+  await target.dispatchEvent('pointerdown',touch);
+  try {
+    await page.waitForTimeout(180);const pressed=await state();assert.equal(pressed.active,true,await target.evaluate(n=>JSON.stringify({target:n.outerHTML,focused:document.hasFocus(),hit:document.elementFromPoint(n.getBoundingClientRect().x+n.getBoundingClientRect().width/2,n.getBoundingClientRect().y+n.getBoundingClientRect().height/2)?.outerHTML})));
+    assert.equal(pressed.background,before.background);assert.equal(pressed.shadow,before.shadow);
+    assert.equal(pressed.transform,before.transform);assert.notEqual(pressed.icon,before.icon);
+  } finally {await page.dispatchEvent('body','pointerup',{...touch,buttons:0,clientX:5,clientY:80});}
+  await target.focus();await page.waitForTimeout(180);const released=await state();
+  assert.equal(released.active,false);assert.equal(released.background,before.background);assert.equal(released.icon,before.icon);
+}
+async function verifyNavigationTextAlignment(page) {
+  const problems=await page.evaluate(()=>{
+    const errors=[], center=r=>r.x+r.width/2;
+    for(const link of document.querySelectorAll('#m3-bottom-nav a')) {
+      const label=link.querySelector('.m3-nav-label'), icon=link.querySelector('svg'), box=label.getBoundingClientRect();
+      const range=document.createRange();range.selectNodeContents(label);const text=range.getBoundingClientRect();
+      if(!text.width)continue;
+      if(text.width<=box.width+0.5) {if(Math.abs(center(text)-center(icon.getBoundingClientRect()))>1.5)errors.push('Bottom text is off center: '+label.textContent);}
+      else if(Math.abs(text.x-box.x)>1.5 || getComputedStyle(label).textOverflow!=='ellipsis')errors.push('Long name loses its beginning');
+      if(box.x<link.getBoundingClientRect().x || box.right>link.getBoundingClientRect().right+0.5)errors.push('Bottom label escapes its button');
+    }
+    const title=document.querySelector('.m3-sections-title').getBoundingClientRect(), arrow=document.querySelector('.m3-sections-chevron').getBoundingClientRect();
+    if(Math.abs(arrow.x-title.right-8)>1)errors.push('Section arrow is detached from its title');
+    for(const chip of document.querySelectorAll('#m3-chips-row a')) {
+      const box=chip.getBoundingClientRect();if(!box.width)continue;
+      const range=document.createRange();range.selectNodeContents(chip);const text=range.getBoundingClientRect();
+      if(Math.abs(center(text)-center(box))>1.5 || Math.abs(text.y+text.height/2-box.y-box.height/2)>3)errors.push('Section text is off center: '+chip.textContent);
+    }
+    return errors;
+  });
+  assert.deepEqual(problems,[]);
+}
 async function verifyPresentationLifecycle({ page, errors }) {
   const rail = () => page.locator('section.home-promo > div').first();
   const display = () => rail().evaluate(n => getComputedStyle(n).display);
@@ -385,4 +435,4 @@ async function verifyForcedTheme({page,errors,requests}) {
   assert.equal(await page.evaluate(()=>window.__observerStopped),false);assert.deepEqual(errors,[]);
 }
 
-module.exports = { environment, chapter, workCard, homeBody, listCard, homePromo, requestCard, documentHtml, scrollToFraction, nextViaUI, verifyHomeResumeRoundTrip, verifyPresentationLifecycle, verifyRequestsDisclosure, verifyScanMetadata, themeChallenge, themeWidgetResponse, verifyForcedTheme, bundles };
+module.exports = { selectBrowserCases, environment, chapter, workCard, homeBody, listCard, homePromo, requestCard, documentHtml, scrollToFraction, nextViaUI, verifyHomeResumeRoundTrip, verifyPresentationLifecycle, verifyIconFeedback, verifyNavigationTextAlignment, verifyRequestsDisclosure, verifyScanMetadata, themeChallenge, themeWidgetResponse, verifyForcedTheme };

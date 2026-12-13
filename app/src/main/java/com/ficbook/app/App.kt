@@ -11,6 +11,8 @@ import org.mozilla.geckoview.GeckoRuntimeSettings
 class App : Application() {
 
     companion object {
+        internal lateinit var offlineStore: OfflineStore
+            private set
         lateinit var runtime: GeckoRuntime
             private set
     }
@@ -18,12 +20,13 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         if (!isMainProcess()) return
+        offlineStore = OfflineStore(this)
         runtime = GeckoRuntime.create(
             this,
             GeckoRuntimeSettings.Builder()
                 .javaScriptEnabled(true)
                 .remoteDebuggingEnabled(false)
-                .consoleOutput(false)
+                .consoleOutput((applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
                 .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_DARK)
                 .inputAutoZoomEnabled(false)
                 .doubleTapZoomingEnabled(false)

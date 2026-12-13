@@ -4,6 +4,8 @@
     const path = window.location.pathname;
     // Reader owns every recognized work/chapter route, including slug roots.
     if (globalThis.FicbookCore?.readRoute()) return;
+    if (globalThis.FicbookHome) return;
+    globalThis.FicbookHome = true;
 
     // Shared Core forces the site theme before routing and before the site initializes.
 
@@ -63,6 +65,15 @@
             --md-surface-tint-active: #3D3558;
             --md-error: #FFB4AB;
         }
+        html:has(#m3-top-bar) :target { scroll-margin-top:56px; }
+        .m3-disclosure-toggle { display:flex; align-items:center; gap:12px; width:100%; min-height:44px; margin:8px 0; padding:12px; box-sizing:border-box; border:1px solid var(--md-outline-variant); border-radius:12px; background:var(--md-surface-container); color:var(--md-on-surface); font:500 14px system-ui,sans-serif; text-align:left; cursor:pointer; }
+        .m3-disclosure-toggle:focus-visible { outline:2px solid var(--md-primary); outline-offset:2px; }
+        .m3-disclosure-toggle > span:first-child { flex:1; min-width:0; }
+        .m3-disclosure-summary { display:block; margin-top:4px; color:var(--md-on-surface-variant); font-size:12px; overflow-wrap:anywhere; }
+        .m3-disclosure-toggle > svg { width:20px; height:20px; flex:none; fill:currentColor; }
+        .m3-disclosure-toggle[aria-expanded="true"] > svg { transform:rotate(180deg); }
+        [data-m3-disclosure][data-m3-collapsed="true"] { display:none !important; }
+        [data-m3-disclosure="filters"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select, textarea) { border-radius:12px !important; }
         /* Острые элементы с хардкодом радиуса */
         .tag, .pairing-link { border-radius: 8px !important; }
         .fanfic-hat-body { border-radius: 16px !important; }
@@ -173,6 +184,7 @@
         .book-inner a { color: var(--md-secondary) !important; }
 
         /* ── M3 top bar with expandable section navigation ── */
+        html:has(#m3-top-bar) body{margin:0!important;}
         #m3-top-bar {
             position: sticky; top: 0; left: 0; right: 0;
             z-index: 100;
@@ -190,6 +202,7 @@
         #m3-sections-toggle {
             grid-column: 1; grid-row: 1;
             justify-self: start; max-width: 100%; appearance: none;
+            width:100%;box-sizing:border-box;
             display: flex; align-items: center; gap: 8px;
             min-width: 0; min-height: 44px; padding: 0 8px;
             border: 0; border-radius: 12px;
@@ -203,7 +216,7 @@
         #m3-sections-toggle:focus,
         #m3-sections-toggle:active { background: transparent !important; box-shadow: none !important; }
         #m3-sections-toggle:focus-visible { outline: 2px solid var(--md-primary); outline-offset: -2px; }
-        .m3-sections-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .m3-sections-title { flex:0 1 auto;min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .m3-sections-chevron { display: flex; flex-shrink: 0; }
         .m3-sections-chevron svg { width: 22px; height: 22px; fill: currentColor; transition: transform 0.2s; }
         #m3-sections-toggle[aria-expanded="true"] .m3-sections-chevron svg { transform: rotate(180deg); }
@@ -231,36 +244,58 @@
         #m3-search-row .site-search,
         #m3-search-row .d-contents,
         #m3-search-row .notifications-dropdown,
-        #m3-search-row .v-dropdown-menu-toggle,
-        #m3-search-row .btn-top-bar,
-        #m3-search-row .site-search-toggle {
+        #m3-search-row .v-dropdown-menu-toggle:not(.notifications-dropdown-content *),
+        #m3-search-row .btn-top-bar:not(.notifications-dropdown-content *),
+        #m3-search-row .site-search-toggle:not(.notifications-dropdown-content *) {
             display: flex !important; align-items: center !important;
             visibility: visible !important; opacity: 1 !important;
         }
         /* Кнопки в search-row — единый стиль */
-        #m3-search-row .v-dropdown-menu-toggle,
-        #m3-search-row .site-search-toggle,
-        #m3-search-row .btn-top-bar {
+        #m3-search-row .v-dropdown-menu-toggle:not(.notifications-dropdown-content *),
+        #m3-search-row .site-search-toggle:not(.notifications-dropdown-content *),
+        #m3-search-row .btn-top-bar:not(.notifications-dropdown-content *) {
             background: none !important;
             border: none !important;
             padding: 6px !important;
             cursor: pointer !important;
             color: var(--md-on-surface-variant) !important;
             border-radius: 8px !important;
+            box-shadow:none !important;
+            -webkit-tap-highlight-color:transparent;
+            position:relative !important;justify-content:center !important;
         }
-        #m3-search-row .v-dropdown-menu-toggle:active,
-        #m3-search-row .site-search-toggle:active,
-        #m3-search-row .btn-top-bar:active {
-            background: rgba(255,255,255,0.08) !important;
+        #m3-search-row .v-dropdown-menu-toggle:not(.notifications-dropdown-content *):active,
+        #m3-search-row .site-search-toggle:not(.notifications-dropdown-content *):active,
+        #m3-search-row .btn-top-bar:not(.notifications-dropdown-content *):active {
+            background: transparent !important;
         }
-        #m3-search-row svg { fill: var(--md-on-surface-variant) !important; width: 22px !important; height: 22px !important; }
+        #m3-search-row :is(.v-dropdown-menu-toggle,.site-search-toggle,.btn-top-bar):not(.notifications-dropdown-content *):is(:hover,:focus) {
+            background:transparent !important;box-shadow:none !important;
+        }
+        #m3-search-row :is(.v-dropdown-menu-toggle,.site-search-toggle,.btn-top-bar):not(.notifications-dropdown-content *):not(:disabled):not([aria-disabled="true"])[data-m3-icon-pressed] svg {
+            fill:var(--md-primary) !important;color:var(--md-primary) !important;
+        }
+        #m3-sections-toggle[data-m3-icon-pressed] .m3-sections-chevron svg {fill:var(--md-primary);}
+        #m3-search-row svg:not(.notifications-dropdown-content *) { fill: var(--md-on-surface-variant) !important; width: 22px !important; height: 22px !important;flex-shrink:0; }
         /* Бейджи уведомлений */
-        #m3-search-row .top-bar-badge,
-        #m3-search-row .count-badge {
+        #m3-search-row .top-bar-badge:not(.notifications-dropdown-content *),
+        #m3-search-row .count-badge:not(.notifications-dropdown-content *),
+        #m3-notifications-slot .notifications-badge:not(.notifications-dropdown-content *) {
+            position:absolute !important;top:5px !important;right:9px !important;left:auto !important;margin:0 !important;transform:none!important;
+            min-width:14px;height:14px;box-sizing:border-box;padding:0 3px;font:9px/14px system-ui,sans-serif !important;text-align:center;align-items:center;justify-content:center;
             background: var(--md-primary) !important;
             color: var(--md-surface-nav) !important;
             border-radius: 9999px !important;
         }
+        /* Keep one native total counter; important categories remain available in the popup. */
+        #m3-search-row .top-bar-badge:has(>.count-badge):not(.notifications-dropdown-content *) {
+            min-width:0;height:auto;padding:0;background:transparent!important;border-radius:0!important;
+        }
+        #m3-search-row .top-bar-badge>.count-badge:not(.notifications-dropdown-content *) {
+            position:relative!important;top:auto!important;right:auto!important;left:auto!important;flex:0 0 auto;
+        }
+        #m3-notifications-slot .top-bar-badge>.important-badge:not(.notifications-dropdown-content *) {display:none!important;}
+        #m3-search-row .top-bar-badge .count-plus{font:inherit!important;}
         /* Скрываем выпадающую панель поиска — она встроена в .site-search */
         #m3-search-row .site-search-panel { display: none !important; }
         #m3-search-row .site-search.is-open .site-search-panel { display: flex !important; }
@@ -276,7 +311,31 @@
         #m3-search-row {
             grid-column: 2; grid-row: 1;
             flex-shrink: 0;
-            display: flex; align-items: center; gap: 4px;
+            display:grid;grid-template-columns:repeat(3,44px);grid-template-rows:44px;
+            align-items:center;width:132px;min-width:132px;gap:0;
+        }
+        #m3-search-row .m3-nav-slot{display:grid;place-items:center;width:44px;height:44px;min-width:0;grid-row:1;position:relative;}
+        #m3-search-slot{grid-column:1}#m3-notifications-slot{grid-column:2}
+        #m3-downloads-placeholder,#m3-downloads-button{grid-column:3;grid-row:1;width:44px;height:44px;box-sizing:border-box;}
+        #m3-search-row:has(#m3-downloads-button) #m3-downloads-placeholder{visibility:hidden;}
+        #m3-search-row .m3-nav-slot>*{grid-column:1;grid-row:1;}
+        #m3-search-row .m3-nav-placeholder{display:grid;place-items:center;width:44px;height:44px;pointer-events:none;position:relative;z-index:0;}
+        #m3-search-row .m3-nav-placeholder,#m3-search-row .m3-nav-placeholder *{pointer-events:none!important;}
+        #m3-search-row .m3-nav-slot:has([data-m3-icon-pressed])>.m3-nav-placeholder svg{fill:var(--md-primary)!important;color:var(--md-primary)!important;}
+        #m3-search-row .m3-nav-placeholder[hidden]{display:none!important;}
+        #m3-search-row .m3-nav-slot>:is(.site-search,.d-contents,.notifications-dropdown){width:44px;height:44px;min-width:0;flex-shrink:0;box-sizing:border-box;position:relative;background:transparent!important;}
+        /* Permanent app glyphs stay visible; native glyphs retain their DOM,
+           layout and event targets. Popup icons and counters remain native. */
+        #m3-search-row .m3-nav-slot>:is(.site-search,.d-contents) :is(svg,i,img):not(:is(.site-search-panel,.search-dropdown,.dropdown-menu,.notifications-dropdown-content,.top-bar-badge,.count-badge,.notifications-badge,.badge,[role="menu"],[role="listbox"],[role="dialog"]) *){opacity:0!important;}
+        #m3-search-row :is(.v-dropdown-menu-toggle,.site-search-toggle,.btn-top-bar):not(.notifications-dropdown-content *){width:44px;height:44px;min-width:44px;box-sizing:border-box;flex-shrink:0;}
+        #m3-search-row .v-dropdown-menu-toggle:not(button,a):not(.notifications-dropdown-content *){padding:0!important;}
+        #m3-search-row :is(button,a):is(.v-dropdown-menu-toggle,.site-search-toggle,.btn-top-bar):not(.notifications-dropdown-content *){overflow:clip;white-space:nowrap;}
+        /* Keep the popup out of the 44px slot layout and independent of its nested wrappers. */
+        #m3-notifications-slot .notifications-dropdown-content {
+            position:fixed!important;top:48px!important;right:8px!important;left:8px!important;bottom:auto!important;
+            width:auto!important;min-width:0!important;max-width:420px!important;
+            margin:0 0 0 auto!important;box-sizing:border-box!important;transform:none!important;
+            max-height:calc(100vh - 56px);max-height:calc(100dvh - 56px);overflow-y:auto;z-index:500;
         }
 
         .m3-chip {
@@ -426,6 +485,10 @@
             background: rgba(255,255,255,0.12) !important;
             color: var(--md-on-surface) !important;
         }
+        #m3-notifications-slot .notifications-header .action-btn svg,
+        #m3-notifications-slot .important-link svg {width:20px!important;height:20px!important;flex-shrink:0;}
+        #m3-notifications-slot .notification svg.icon,
+        #m3-notifications-slot .notification svg.svg-icon {width:22px!important;height:22px!important;min-width:22px!important;flex-shrink:0;}
         .notification {
             color: var(--md-on-surface-variant) !important;
             border-bottom: 1px solid rgba(255,255,255,0.06) !important;
@@ -597,7 +660,7 @@
             border-top: 1px solid rgba(255,255,255,0.08);
         }
         #m3-bottom-nav a {
-            flex: 1; display: flex; flex-direction: column;
+            flex: 1 1 0;min-width:0; display: flex; flex-direction: column;
             align-items: center; justify-content: center; gap: 2px;
             text-decoration: none; color: var(--md-on-surface-variant);
             font-size: calc(var(--m3-font-scale, 1) * 10px); font-family: system-ui, -apple-system, sans-serif;
@@ -608,13 +671,16 @@
             touch-action: manipulation; box-sizing: border-box;
             overflow: hidden;
         }
-        #m3-bottom-nav a:active { background-color: rgba(255,255,255,0.06); }
+        #m3-bottom-nav a:is(:active,:hover,:focus) {background:transparent !important;box-shadow:none !important;}
+        #m3-bottom-nav a[data-m3-icon-pressed] svg {color:var(--md-primary);}
+        #m3-bottom-nav a.is-active[data-m3-icon-pressed] svg {color:var(--md-on-surface);}
         #m3-bottom-nav a.is-active { color: var(--md-primary); }
         #m3-bottom-nav svg { width: 20px; height: 20px; fill: currentColor; flex-shrink: 0; }
         .m3-nav-indicator { display: none; }
-        #m3-bottom-nav .m3-nav-icon { display: flex; align-items: center; justify-content: center; }
+        #m3-bottom-nav .m3-nav-icon { display: flex; align-items: center; justify-content: center;flex:0 0 20px;height:20px; }
         #m3-bottom-nav .m3-nav-label {
-            line-height: 1;
+            text-align:center;
+            display:block;width:100%;flex:none;line-height:calc(var(--m3-font-scale,1)*12px);height:calc(var(--m3-font-scale,1)*12px);
             max-width: 100%;
             overflow: hidden;
             text-overflow: ellipsis;
@@ -876,35 +942,7 @@
         }
         .ds-label svg { width: 12px !important; height: 12px !important; }
 
-        /* Направленности */
-        .ds-label.direction-het,    .direction-het    { background: #1A3320 !important; color: #6BCB77 !important; border-color: #2D5538 !important; }
-        .ds-label.direction-slash,  .direction-slash  { background: #0D2B38 !important; color: #82C8E5 !important; border-color: #1A4A5E !important; }
-        .ds-label.direction-gen,    .direction-gen    { background: #2A1F0E !important; color: #E8A44A !important; border-color: #4A3520 !important; }
-        .ds-label.direction-femslash, .direction-femslash { background: #2D1220 !important; color: #F08EAE !important; border-color: #4E2038 !important; }
-        .ds-label.direction-mixed,  .direction-mixed  { background: #2A2000 !important; color: #FFD966 !important; border-color: #4A3800 !important; }
-        .ds-label.direction-other,  .direction-other  { background: #1A1A2E !important; color: #9E9EC8 !important; border-color: #303050 !important; }
-        .ds-label.direction-article, .direction-article { background: #252525 !important; color: #B0B0B0 !important; border-color: #404040 !important; }
-
-        /* Рейтинги */
-        .ds-label.ds-label-rating-G,     .ds-label-rating-G     { background: #0E2A1A !important; color: #66BB6A !important; border-color: #1A4A2A !important; }
-        .ds-label.ds-label-rating-PG-13, .ds-label-rating-PG-13 { background: #0E2A1A !important; color: #81C784 !important; border-color: #1A4A2A !important; }
-        .ds-label.ds-label-rating-R,     .ds-label-rating-R     { background: #2A1800 !important; color: #FFA040 !important; border-color: #4A2E00 !important; }
-        .ds-label.ds-label-rating-NC-17, .ds-label-rating-NC-17 { background: #2A0E0E !important; color: #EF6C6C !important; border-color: #4A1A1A !important; }
-        .ds-label.ds-label-rating-NC-21, .ds-label-rating-NC-21 { background: #2A0A0A !important; color: #FF5252 !important; border-color: #4A1010 !important; }
-
-        /* Статусы */
-        .ds-label.ds-label-status-finished,    .ds-label-status-finished    { background: #1A1A2E !important; color: #9E9EC8 !important; border-color: #303050 !important; }
-        .ds-label.ds-label-status-in-progress, .ds-label-status-in-progress { background: #2A2200 !important; color: #FFCC40 !important; border-color: #4A3C00 !important; }
-
-        /* Лайки и обычные — включая button.ds-label (jsVueComponent) */
-        .ds-label.ds-label-regular, .ds-label-regular,
-        button.ds-label.ds-label-regular, a.ds-label.ds-label-regular { background: var(--md-surface-container) !important; color: var(--md-on-surface-variant) !important; border-color: var(--md-surface-tint-active) !important; }
-
-        /* Горячее */
-        .ds-label.ds-label-hot, .ds-label-hot { background: #2A1500 !important; color: #FF8A65 !important; border-color: #4A2A00 !important; }
-
-        /* Перевод */
-        .ds-label.ds-label-translate, .ds-label-translate { background: #0A2030 !important; color: #60C8DC !important; border-color: #1A4050 !important; }
+        /* Semantic badge colors are shared by Core with the reader and help pages. */
 
         /* ── Метки (теги) ── */
         a.tag {
@@ -1339,7 +1377,7 @@
             display: flex; align-items: center; justify-content: center;
             -webkit-tap-highlight-color: transparent; touch-action: manipulation;
         }
-        .m3-zoom-btn:active { background: rgba(202,196,208,0.22); }
+        .m3-zoom-btn[data-m3-icon-pressed] {color:var(--md-primary);}
         .m3-zoom-val {
             min-width: 48px; text-align: center;
             font-size: calc(var(--m3-font-scale, 1) * 15px); font-weight: 500; color: var(--md-on-surface);
@@ -1407,29 +1445,36 @@
         }
     } catch (_) {}
 
-    // Anti-FOUC: скрываем html до тех пор пока наш top bar не вставлен.
-    // Без этого пользователь видит оригинальную светлую шапку ficbook, которая
-    // потом резко заменяется нашим тёмным интерфейсом.
-    // Используем html (не body) чтобы не нарушать ограничение на body visibility.
+    // Keep the opaque dark document canvas while its app navigation mounts.
     const antiFoucStyle = document.createElement('style');
     antiFoucStyle.id = 'm3-home-anti-fouc';
-    antiFoucStyle.textContent = 'html{opacity:0!important}';
+    antiFoucStyle.textContent = 'html{background:#141414!important;color-scheme:only dark!important}body{visibility:hidden!important}#m3-top-bar,#m3-bottom-nav{visibility:visible!important}';
     (document.head || document.documentElement).appendChild(antiFoucStyle);
 
-    let antiFoucRemoved = false;
+    let antiFoucRemoved = false, revealScheduled = false;
     function revealPage() {
-        if (antiFoucRemoved) return;
-        antiFoucRemoved = true;
-        antiFoucStyle.remove();
+        if (antiFoucRemoved || revealScheduled) return;
+        revealScheduled = true;
+        const finish = () => {
+            if (antiFoucRemoved) return;
+            ensureHomeStyle(); antiFoucRemoved = true; antiFoucStyle.remove(); clearTimeout(deadline);
+        };
+        const deadline = setTimeout(finish,250);
+        requestAnimationFrame(() => requestAnimationFrame(finish));
     }
-    // Жёсткий fallback — если что-то пошло не так, страница всё равно появится
-    setTimeout(revealPage, 800);
+    // Never expose partially parsed HTML because an arbitrary short timer expired.
+    // If initialization fails, keep the native page available after parsing finishes.
+    setTimeout(() => {
+        if (document.readyState !== 'loading') revealPage();
+        else document.addEventListener('DOMContentLoaded',revealPage,{once:true});
+    },5000);
 
     // Следим за появлением Vue-компонентов — когда они монтируют <style>,
     // переставляем наш style в самый конец head чтобы наш CSS побеждал в каскаде.
     // Проверка позиции останавливает повторные перемещения после нашего же изменения.
     function ensureHomeStyle() {
         const parent = document.head || document.documentElement;
+        if (!antiFoucRemoved && antiFoucStyle.parentNode !== parent) parent.appendChild(antiFoucStyle);
         if (style.parentNode !== parent || style !== parent.lastElementChild) parent.appendChild(style);
         // A replaced head must remain observed too; the root observer detects that replacement.
         styleReorderObserver.observe(parent, { childList: true });
@@ -1781,7 +1826,8 @@
 
     // ─── Profile Sheet ───────────────────────────────────────────────────────────
     const SVG_LOGOUT    = `<svg viewBox="0 0 24 24"><path d="M10.09 15.59L11.5 17l5-5-5-5-1.41 1.41L12.67 11H3v2h9.67l-2.58 2.59zM19 3H5c-1.11 0-2 .9-2 2v4h2V5h14v14H5v-4H3v4c0 1.1.89 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z"/></svg>`;
-    const SVG_SEARCH    = `<svg viewBox="0 0 24 24"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>`;
+    // Inline site glyphs preserve their visual size without fetching the remote sprite.
+    const SVG_SEARCH = `<svg viewBox="0 0 16 16"><path d="M6.3 0C2.8 0 0 2.8 0 6.3s2.8 6.4 6.3 6.4 6.4-2.8 6.4-6.4C12.7 2.8 9.9 0 6.3 0zm0 11.4c-2.8 0-5-2.3-5-5.1s2.3-5 5-5c2.8 0 5.1 2.3 5.1 5 0 2.8-2.3 5.1-5.1 5.1zM15.8 14.9 12.9 12c-.3-.3-.7-.3-.9 0s-.3.7 0 .9l2.9 2.9c.3.3.7.3.9 0s.3-.7 0-.9z"/></svg>`;
     const SVG_SETTINGS  = `<svg viewBox="0 0 24 24"><path d="M19.14 12.94c.04-.3.06-.61.06-.94s-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"/></svg>`;
     const SVG_STAR      = `<svg viewBox="0 0 24 24"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></svg>`;
     const SVG_BELL      = `<svg viewBox="0 0 24 24"><path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.9 2 2 2zm6-6v-5c0-3.07-1.63-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.64 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg>`;
@@ -2119,7 +2165,9 @@
             const existingSheet = document.getElementById('m3-profile-sheet');
             if (existingSheet) existingSheet.remove();
             buildProfileSheet(info);
-        } else if (!existingScrim) {
+        } else if (!existingScrim || !document.getElementById('m3-profile-sheet')) {
+            existingScrim?.remove();
+            document.getElementById('m3-profile-sheet')?.remove();
             buildProfileSheet(info);
         }
 
@@ -2134,7 +2182,7 @@
             if (nameEl) nameEl.textContent = info.name;
         }
         try {
-            history.pushState({ ficbookProfileSheet: true }, '');
+            if (!history.state?.ficbookProfileSheet) history.pushState({ ficbookProfileSheet: true }, '');
             profileSheetOpenedWithPush = true;
         } catch (_) {
             profileSheetOpenedWithPush = false;
@@ -2183,18 +2231,61 @@
         return true;
     });
 
+    window.addEventListener('ficbook-native-resume', () => requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (document.visibilityState !== 'visible') return;
+        const scrim = document.getElementById('m3-profile-scrim');
+        const sheet = document.getElementById('m3-profile-sheet');
+        if (scrim?.classList.contains('open') && sheet?.classList.contains('open') && sheet.getClientRects().length) return;
+        if (!profileSheetOpenedWithPush && !history.state?.ficbookProfileSheet && !scrim?.classList.contains('open') && !sheet?.classList.contains('open')) return;
+        scrim?.classList.remove('open'); sheet?.classList.remove('open');
+        document.documentElement.style.overflow = ''; document.body.style.overflow = '';
+        profileSheetOpenedWithPush = Boolean(history.state?.ficbookProfileSheet);
+    })));
+
     const TOP_CHIPS = [
         { label: 'Рекомендации', href: '/recommendation' },
         { label: 'Фанфики',      href: '/fanfiction' },
         { label: 'Авторы',       href: '/authors' },
         { label: 'ТОП',          href: '/popular-fanfics-376846' },
+        { label: 'Заявки',       href: '/requests' },
+        { label: 'Помощники',    href: '/questionary/beta/search', prefix: '/questionary/' },
+        { label: 'Конкурсы',     href: '/competitions' },
+        { label: 'Бейджи',       href: '/home/badges/popular/week', prefix: '/home/badges/' },
+        { label: 'Помощь',       href: '/faq' },
     ];
 
     function getActiveChip() {
         for (const chip of TOP_CHIPS) {
-            if (path === chip.href || path.startsWith(chip.href + '/')) return chip.href;
+            if (path === chip.href || path.startsWith(chip.prefix || chip.href + '/')) return chip.href;
         }
         return null;
+    }
+    function pageLabel() {
+        const exact = { '/':'Главная', '/login':'Вход', '/register':'Регистрация', '/find':'Поиск',
+            '/faq':'Вопросы и ответы', '/rules':'Правила', '/privacy':'Политика конфиденциальности', '/feedback':'Обратная связь' };
+        if (exact[path]) return exact[path];
+        const helper = path.match(/^\/questionary\/(beta|gamma|coauthor)\/search\/?$/);
+        if (helper) return ({ beta:'Поиск беты', gamma:'Поиск гаммы', coauthor:'Поиск соавтора' })[helper[1]];
+        if (/^\/readfic\/[^/]+\/comments\/?$/.test(path)) return 'Отзывы о работе';
+        if (/^\/requests\/[^/]+\/?$/.test(path)) return 'Заявка';
+        if (path.startsWith('/authors/')) {
+            const tail = path.split('/').slice(3).join('/');
+            return ({ 'blog':'Блог автора', 'profile/works':'Работы автора', 'series':'Серии автора', 'profile/beta':'Бета',
+                'profile/requests':'Заявки автора', 'collections':'Сборники автора', 'presents':'Подарки автора',
+                'rewards':'Награды автора', 'comments':'Отзывы автора', 'achievements':'Достижения автора' })[tail] ||
+                (tail.startsWith('blog/') ? 'Запись в блоге' : 'Автор');
+        }
+        if (path.startsWith('/home/collections') || path.startsWith('/collections/')) return 'Сборники';
+        if (path.startsWith('/tags/') || path.startsWith('/pairings/') || path.startsWith('/series/') || path.startsWith('/fanfiction/')) {
+            const title = document.querySelector('main h1, .main-holder h1, h1.heading')?.textContent.replace(/\s+/g,' ').trim();
+            if (title) return title.slice(0,300);
+            return path.startsWith('/tags/') ? 'Метки' : path.startsWith('/pairings/') ? 'Пейринги' : path.startsWith('/series/') ? 'Серия' : 'Фанфики';
+        }
+        return TOP_CHIPS.find(chip => chip.href === getActiveChip())?.label || 'Разделы';
+    }
+    function updatePageLabel() {
+        const node = document.getElementById('m3-sections-title'), label = pageLabel();
+        if (node && node.textContent !== label) node.textContent = label;
     }
 
     function closeTopSections(restoreFocus = false) {
@@ -2213,9 +2304,7 @@
         bar.id = 'm3-top-bar';
 
         const activeHref = getActiveChip();
-        const activeChip = TOP_CHIPS.find(chip => chip.href === activeHref);
-        const pageLabels = { '/': 'Главная', '/login': 'Вход', '/register': 'Регистрация', '/find': 'Поиск' };
-        const label = activeChip?.label || (path.startsWith('/home/collections') ? 'Сборники' : pageLabels[path]) || 'Разделы';
+        const label = pageLabel();
         const toggle = document.createElement('button');
         toggle.id = 'm3-sections-toggle';
         toggle.type = 'button';
@@ -2281,8 +2370,17 @@
         // Placeholder кнопки поиска — 44×44px как у уведомлений, заменится реальным .site-search
         const searchPlaceholder = document.createElement('div');
         searchPlaceholder.id = 'm3-search-placeholder';
+        searchPlaceholder.className='m3-nav-placeholder';searchPlaceholder.setAttribute('aria-hidden','true');
         searchPlaceholder.innerHTML = SVG_SEARCH;
-        searchRow.appendChild(searchPlaceholder);
+        const searchSlot=document.createElement('div');searchSlot.id='m3-search-slot';searchSlot.className='m3-nav-slot';searchSlot.append(searchPlaceholder);
+        const notificationsSlot=document.createElement('div');notificationsSlot.id='m3-notifications-slot';notificationsSlot.className='m3-nav-slot';
+        const notificationsPlaceholder=document.createElement('div');notificationsPlaceholder.id='m3-notifications-placeholder';notificationsPlaceholder.className='m3-nav-placeholder';notificationsPlaceholder.setAttribute('aria-hidden','true');
+        notificationsPlaceholder.innerHTML='<svg viewBox="0 0 16 16"><path d="M8 1.287c-1.144 0-2.232.424-3.029 1.168-.794.742-1.232 1.738-1.232 2.766 0 2.31-.583 3.977-1.298 5.147-.283.464-.497.813-.646 1.07.242.005.563.005.978.005h10.452c.415 0 .736 0 .978-.005-.149-.257-.363-.606-.646-1.07-.715-1.17-1.298-2.838-1.298-5.147 0-1.028-.437-2.024-1.232-2.766C10.232 1.712 9.144 1.287 8 1.287zm-3.907.227C5.136.54 6.542 0 8 0c1.458 0 2.864.54 3.907 1.514 1.045.975 1.641 2.308 1.641 3.707 0 2.082.522 3.516 1.109 4.476l.008.013c.309.505.549.899.71 1.182.081.142.15.272.201.382.025.055.051.119.071.186a.838.838 0 0 1 .036.31c-.009.1-.028.263-.121.428a1.049 1.049 0 0 1-.302.327.842.842 0 0 1-.263.127 1.373 1.373 0 0 1-.188.039 4.126 4.126 0 0 1-.388.03c-.283.01-.678.01-1.179.01h-2.146v.174a3.096 3.096 0 0 1-6.192-.001v-.174H2.758c-.501 0-.896 0-1.179-.01a3.815 3.815 0 0 1-.388-.03 1.373 1.373 0 0 1-.188-.039.812.812 0 0 1-.263-.126 1.037 1.037 0 0 1-.302-.327 1.027 1.027 0 0 1-.121-.428.834.834 0 0 1 .036-.31c.02-.067.046-.13.071-.186.05-.111.12-.241.201-.382.161-.284.402-.678.712-1.185l.006-.01c.587-.96 1.109-2.394 1.109-4.476 0-1.4.596-2.732 1.641-3.707zM6.192 12.73v.174a1.808 1.808 0 0 0 3.616 0v-.174H6.192z"/></svg>';
+        notificationsSlot.append(notificationsPlaceholder);
+        const downloadsPlaceholder=document.createElement('div');downloadsPlaceholder.id='m3-downloads-placeholder';downloadsPlaceholder.className='m3-nav-placeholder';downloadsPlaceholder.setAttribute('aria-hidden','true');
+        downloadsPlaceholder.innerHTML='<svg viewBox="0 0 24 24"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v3h14v-3H5z"/></svg>';
+        searchRow.append(searchSlot,notificationsSlot,downloadsPlaceholder);
+        bar._m3ToolbarIcons=new Map([[searchSlot.id,searchPlaceholder],[notificationsSlot.id,notificationsPlaceholder]]);
 
         bar.appendChild(searchRow);
 
@@ -2290,11 +2388,13 @@
     }
 
     // ─── Bottom Nav ──────────────────────────────────────────────────────────────
-    function getActiveTab() {
+    function getActiveTab(profileInfo) {
         if (path === '/' || path === '') return 'home';
-        if (path.startsWith('/home/collections')) return 'collections';
-        if (path.startsWith('/authors/')) return 'profile';
-        return 'home';
+        if (path.startsWith('/home/collections') || path.startsWith('/collections/')) return 'collections';
+        const ownPath = profileInfo?.isLoggedIn && profileInfo.href !== '#' ? FicbookCore.httpUrl(profileInfo.href) : null;
+        const own = ownPath && new URL(ownPath).pathname;
+        if (own && (path === own || path.startsWith(own + '/'))) return 'profile';
+        return null;
     }
 
     function getProfileInfo() {
@@ -2313,10 +2413,10 @@
             if (img && img.alt) name = img.alt.trim();
 
             // Slug из script-тега (window.ficbook недоступен в content script из-за изоляции)
-            const ficbookScript = [...document.querySelectorAll('script')].find(s =>
-                s.textContent.includes('window.ficbook') && s.textContent.includes('slug')
-            );
-            const slugMatch = ficbookScript?.textContent.match(/(?:['"]slug['"]|slug)\s*:\s*['"]([^'"]+)['"]/);
+            const slugMatch = [...document.querySelectorAll('script')]
+                .filter(s => s.textContent.includes('window.ficbook'))
+                .map(s => s.textContent.match(/(?:['"]slug['"]|slug)\s*:\s*['"]([^'"]+)['"]/))
+                .find(Boolean);
             const slug = slugMatch?.[1];
             if (slug) href = `/authors/${slug}`;
         }
@@ -2324,18 +2424,65 @@
         return { href, name, isLoggedIn };
     }
 
+    // Presentation only: every profile action still checks the live site DOM.
+    const profileCacheKey='ficbook_navigation_profile_v1';
+    const profileStorage=FicbookCore.storage('sessionStorage');
+    const savedProfile=FicbookCore.jsonRead(profileStorage,profileCacheKey);
+    let cachedProfile=savedProfile && typeof savedProfile.name==='string' && savedProfile.name.trim() && savedProfile.name.length<=200 &&
+        typeof savedProfile.href==='string' && (savedProfile.href==='#' || /^\/authors\/[^?#]+$/.test(savedProfile.href)) &&
+        Number.isFinite(savedProfile.updated) && Date.now()-savedProfile.updated>=0 && Date.now()-savedProfile.updated<30*60000 ? savedProfile : null;
+    if (/^\/(?:login|register|logout)(?:\/|$)/.test(path)) {
+        cachedProfile=null;try{profileStorage?.removeItem(profileCacheKey);}catch(_){}
+    }
+    function displayProfileInfo() {
+        const live=getProfileInfo();
+        return live.name ? {...live,href:live.href==='#' && cachedProfile?.name===live.name ? cachedProfile.href : live.href} : cachedProfile ? {...cachedProfile,isLoggedIn:true} : live;
+    }
+    function clearProfileCache() {
+        cachedProfile=null;try{profileStorage?.removeItem(profileCacheKey);}catch(_){}
+    }
+    function syncProfileLabel() {
+        if (!navigationBottom || document.readyState==='loading') return;
+        const live=getProfileInfo();
+        const guest=!live.isLoggedIn && (path==='/login' || path==='/register' || !!document.querySelector('.top-bar a[href="/login"],.top-bar a[href="/register"]'));
+        if (guest || (live.isLoggedIn && live.href!=='#' && cachedProfile?.href!=='#' && cachedProfile?.href!==live.href)) clearProfileCache();
+        if (live.name) {
+            const next={name:live.name.slice(0,200),href:live.href==='#' && cachedProfile?.name===live.name ? cachedProfile.href : live.href,updated:Date.now()};
+            if (!cachedProfile || cachedProfile.name!==next.name || cachedProfile.href!==next.href || next.updated-cachedProfile.updated>60000) {
+                cachedProfile=next;FicbookCore.jsonWrite(profileStorage,profileCacheKey,next);
+            }
+        }
+        const display=guest ? {name:'',href:'#',isLoggedIn:false} : displayProfileInfo();
+        const label=navigationBottom.querySelector('[data-tab="profile"] .m3-nav-label');
+        navigationBottom.querySelector('[data-tab="profile"]').removeAttribute('aria-disabled');
+        const text=display.name || (live.isLoggedIn ? '' : 'Профиль');
+        if (label.textContent!==text) label.textContent=text;
+        navigationBottom.querySelectorAll('a[data-tab]').forEach(link=>{
+            const active=link.dataset.tab===getActiveTab(display);
+            if (link.classList.contains('is-active')!==active) link.classList.toggle('is-active',active);
+            if (active && link.getAttribute('aria-current')!=='page') link.setAttribute('aria-current','page');
+            else if (!active && link.hasAttribute('aria-current')) link.removeAttribute('aria-current');
+        });
+    }
+    document.addEventListener('click',event=>{
+        const link=event.target.closest?.('a[href]');
+        if (!link || event.button!==0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const href=FicbookCore.ficbookUrl(link.href);
+        if (href && new URL(href).pathname.replace(/\/$/,'')==='/logout') clearProfileCache();
+    },{capture:true});
+
     const SVG_HOME = `<svg viewBox="0 0 24 24"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/></svg>`;
     const SVG_COLLECTIONS = `<svg viewBox="0 0 24 24"><path d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H8V4h12v12zM10 9h8v2h-8zm0 3h4v2h-4zm0-6h8v2h-8z"/></svg>`;
 
     function buildNav(profileInfo) {
-        const active = getActiveTab();
+        const active = getActiveTab(profileInfo);
         const nav = document.createElement('nav');
         nav.id = 'm3-bottom-nav';
 
         const tabs = [
             { id: 'home',        href: '/',                 label: 'Главная',              svg: SVG_HOME },
             { id: 'collections', href: '/home/collections', label: 'Сборники',             svg: SVG_COLLECTIONS },
-            { id: 'profile',     href: null,                label: profileInfo.name || 'Профиль', svg: SVG_PROFILE },
+            { id: 'profile',     href: null,                label: profileInfo.name || (document.readyState==='loading' ? '' : 'Профиль'), svg: SVG_PROFILE },
         ];
 
         tabs.forEach(tab => {
@@ -2343,8 +2490,10 @@
             a.href = tab.href || '#';
             a.dataset.tab = tab.id;
             if (tab.id === 'profile') {
+                if(document.readyState==='loading')a.setAttribute('aria-disabled','true');
                 a.addEventListener('click', e => {
                     e.preventDefault();
+                    if(document.readyState==='loading')return;
                     const info = getProfileInfo();
                     if (!info.isLoggedIn) {
                         window.location.href = '/login';
@@ -2353,7 +2502,7 @@
                     }
                 });
             }
-            if (tab.id === active) a.classList.add('is-active');
+            if (tab.id === active) { a.classList.add('is-active'); a.setAttribute('aria-current','page'); }
 
             const indicator = document.createElement('span');
             indicator.className = 'm3-nav-indicator';
@@ -2374,6 +2523,108 @@
     }
 
     // Retain native nodes and Vue instances; unknown structures keep the original layout.
+    const disclosureRecords = new Map();
+    const disclosureState = new Map();
+    let disclosureId = 0, disclosureOrder = 0;
+    function disclosureSummary(node, kind) {
+        if (kind === 'author') return node.querySelector('li.active .link-txt, a[aria-current="page"], li.active a')?.textContent.replace(/\s+/g,' ').trim() || 'Информация';
+        const values = [];
+        node.querySelectorAll('input:not([type="hidden"]):not([type="password"]), select, textarea').forEach(field => {
+            if (field.disabled || ['button','submit','reset','file'].includes(field.type)) return;
+            let value;
+            if (['checkbox','radio'].includes(field.type)) {
+                if (!field.name || field.name.endsWith('_search_options')) return;
+                if (!field.checked) return;
+                value = field.labels?.[0]?.textContent;
+            } else if (field.tagName === 'SELECT') {
+                if (!field.value) return;
+                value = [...field.selectedOptions].map(option => option.textContent).join(', ');
+            } else value = field.value;
+            value = value?.replace(/\s+/g,' ').trim();
+            if (value && !values.includes(value)) values.push(value);
+        });
+        return values.slice(0,3).join(' · ') + (values.length > 3 ? ' · ещё ' + (values.length - 3) : '');
+    }
+    function setDisclosure(record, expanded, focus = false) {
+        record.expanded = Boolean(expanded);
+        disclosureState.set(record.kind,record.expanded);
+        if (expanded) record.order = ++disclosureOrder;
+        record.node.dataset.m3Collapsed = String(!record.expanded);
+        record.button.setAttribute('aria-expanded', String(record.expanded));
+        if (!expanded && (focus || record.node.contains(document.activeElement))) record.button.focus({preventScroll:true});
+    }
+    function syncDisclosures() {
+        const candidates = new Map();
+        if (path === '/requests' || path === '/find' || /^\/questionary\/[^/]+\/search\/?$/.test(path)) {
+            document.querySelectorAll('form.search-form, form.find-form, form:has(> .filter-group)').forEach(node => {
+                if (node.querySelector('.filter-group') && !node.querySelector('article, .request-card, #content') && !node.closest('[data-m3-owned], dialog, .modal')) candidates.set(node,'filters');
+            });
+        }
+        const author = path.match(/^\/authors\/[^/]+/);
+        const knownAuthorMenus = document.querySelectorAll('.sidebar-nav-list');
+        if (author) (knownAuthorMenus.length ? knownAuthorMenus : document.querySelectorAll('nav, ul')).forEach(node => {
+            if (node.closest('[data-m3-owned], #m3-top-bar, #m3-bottom-nav')) return;
+            const links = [...node.querySelectorAll('a[href]')];
+            if (links.length < 4 || node.querySelector('form, article')) return;
+            if (links.every(link => {
+                const href = FicbookCore.ficbookUrl(link.getAttribute('href'));
+                return href && (new URL(href).pathname === author[0] || new URL(href).pathname.startsWith(author[0] + '/'));
+            })) {
+                const sections = new Set(links.map(link => new URL(link.href).pathname.slice(author[0].length).split('/')[1] || 'info'));
+                if (sections.size >= 3) candidates.set(node,'author');
+            }
+        });
+        for (const [node, kind] of candidates) if (kind === 'author' && [...candidates].some(([child, type]) => type === 'author' && child !== node && node.contains(child))) candidates.delete(node);
+        for (const [node, record] of disclosureRecords) if (!node.isConnected || !candidates.has(node)) {
+            record.button.remove();
+            node.removeAttribute('data-m3-disclosure'); node.removeAttribute('data-m3-collapsed');
+            if (record.assignedId === node.id) { if (record.originalId) node.id = record.originalId; else node.removeAttribute('id'); }
+            disclosureRecords.delete(node);
+        }
+        for (const [node, kind] of candidates) {
+            let record = disclosureRecords.get(node);
+            if (!record) {
+                const button = document.createElement('button'); button.type = 'button'; button.className = 'm3-disclosure-toggle'; button.dataset.m3Owned = 'disclosure';
+                const text = document.createElement('span'), title = document.createElement('span'), summary = document.createElement('small');
+                title.textContent = kind === 'filters' ? 'Фильтры' : 'Разделы автора'; summary.className = 'm3-disclosure-summary';
+                text.append(title, summary); button.append(text); button.insertAdjacentHTML('beforeend', SVG_CHEVRON);
+                record = {node, kind, button, summary, expanded:disclosureState.get(kind) === true, order:++disclosureOrder, originalId:node.id, assignedId:null};
+                disclosureRecords.set(node, record);
+                button.addEventListener('click', () => setDisclosure(record, !record.expanded));
+            }
+            if (!node.id || document.getElementById(node.id) !== node) {
+                do { node.id = 'm3-disclosure-' + (++disclosureId); } while (document.getElementById(node.id) !== node);
+                record.assignedId = node.id;
+            }
+            record.button.setAttribute('aria-controls', node.id);
+            const summary = disclosureSummary(node, kind); if (record.summary.textContent !== summary) record.summary.textContent = summary;
+            record.summary.hidden = !summary;
+            if (record.button.nextElementSibling !== node) node.before(record.button);
+            if (node.dataset.m3Disclosure !== kind) node.dataset.m3Disclosure = kind;
+            if (node.dataset.m3Collapsed !== String(!record.expanded)) node.dataset.m3Collapsed = String(!record.expanded);
+            if (record.button.getAttribute('aria-expanded') !== String(record.expanded)) record.button.setAttribute('aria-expanded',String(record.expanded));
+        }
+        const buttons = new Set([...disclosureRecords.values()].map(record => record.button));
+        document.querySelectorAll('button[data-m3-owned="disclosure"]').forEach(button => { if (!buttons.has(button)) button.remove(); });
+    }
+    function focusedDisclosure(target) {
+        return [...disclosureRecords.values()].find(record => record.node.contains(target));
+    }
+    for (const event of ['input','change','reset']) document.addEventListener(event, e => {
+        const record = focusedDisclosure(e.target); if (!record) return;
+        queueMicrotask(() => { const text = disclosureSummary(record.node,record.kind); if (record.summary.textContent !== text) record.summary.textContent = text; record.summary.hidden = !text; });
+    });
+    document.addEventListener('invalid', e => { const record = focusedDisclosure(e.target); if (record) setDisclosure(record,true); }, true);
+    document.addEventListener('keydown', e => {
+        if (e.key !== 'Escape' || e.defaultPrevented) return;
+        const record = focusedDisclosure(e.target); if (record?.expanded) { setDisclosure(record,false,true); e.preventDefault(); }
+    });
+    FicbookCore.registerBackHandler(() => {
+        if (document.querySelector('#m3-profile-scrim.open, #m3-chips-row:not([hidden]), dialog[open], .modal.show')) return false;
+        const record = [...disclosureRecords.values()].filter(item => item.expanded && item.node.isConnected).sort((a,b) => b.order-a.order)[0];
+        if (!record) return false;
+        setDisclosure(record,false,true); return true;
+    });
     const compactRecords = new WeakMap();
     let compactId = 0;
     function metadataLabel(node) {
@@ -2432,10 +2683,10 @@
             old.owned.every(n => n.dataset.m3Owned === 'card') && old.button.dataset.m3Card === 'toggle' && old.button.getAttribute('aria-expanded') === String(old.expanded)) {
             const placeholder = old.owned.find(n => n.classList.contains('m3-cover-placeholder'));
             if (placeholder) placeholder.setAttribute('aria-label', title.textContent.trim());
-            FicbookCore.rememberWork({ ficId: route.ficId, title: title.textContent, coverUrl: cover?.querySelector('img')?.getAttribute('src') });
+            FicbookCore.rememberWork({ ficId: route.ficId, title: title.textContent, coverUrl: FicbookCore.imageUrl(cover?.querySelector('img')) });
             return;
         }
-        const expanded = old?.ficId === route?.ficId && old.expanded;
+        const expanded = Boolean(old && route && old.ficId === route.ficId && old.expanded);
         if (old) {
             old.abort.abort();
             old.nodes.forEach(n => { n.removeAttribute('data-m3-card'); if (old.ids.get(n) === n.id) n.removeAttribute('id'); });
@@ -2481,7 +2732,7 @@
         }
         card.dataset.m3Compact = 'true'; setExpanded(expanded);
         compactRecords.set(card, { ficId:route.ficId, url:route.url, nodes, roles:new Map(nodes.map(n => [n, n.dataset.m3Card])), ids, owned, button, abort, expanded:Boolean(expanded) });
-        FicbookCore.rememberWork({ ficId:route.ficId, title:title.textContent, coverUrl:cover?.querySelector('img')?.getAttribute('src') });
+        FicbookCore.rememberWork({ ficId:route.ficId, title:title.textContent, coverUrl:FicbookCore.imageUrl(cover?.querySelector('img')) });
     }
     const requestRecords = new WeakMap();
     const REQUEST_ROUTE = /^\/requests\/(?:\d+|[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})\/?$/i;
@@ -2524,7 +2775,7 @@
             nodes.every(n => roles.get(n) === old.roles.get(n)) &&
             card.dataset.m3RequestCard === 'true' && card.dataset.m3RequestExpanded === String(old.expanded) && old.button.parentNode === card &&
             old.button.dataset.m3Request === 'toggle' && old.button.dataset.m3Owned === 'request' && old.button.getAttribute('aria-expanded') === String(old.expanded)) return;
-        const expanded = old?.identity === identity && old.expanded;
+        const expanded = Boolean(old && old.identity === identity && old.expanded);
         if (old) clearRequestPresentation(card, old);
         if (!valid) return;
         const ids = new Map();
@@ -2550,8 +2801,12 @@
         requestRecords.set(card, { url:href, identity, nodes, roles:new Map(nodes.map(n => [n, n.dataset.m3Request])), ids, button, owned:[button], abort, expanded:Boolean(expanded) });
     }
     function adaptPresentationCard(card) {
-        if (card.matches('.request-card, [data-m3-request-card]') || card.querySelector(':scope > h3 a[href*="/requests/"]')) compactRequest(card);
-        else compactCard(card);
+        try {
+            if (card.matches('.request-card, [data-m3-request-card]') || card.querySelector(':scope > h3 a[href*="/requests/"]')) compactRequest(card);
+            else if (compactRecords.has(card) || card.matches('article.fanfic-inline, [data-m3-compact]') || workLink(card.querySelector('h2 a[href], h3 a[href]'))) compactCard(card);
+        } catch (error) {
+            console.warn('[Ficbook] Card adaptation failed', error.name || 'Error');
+        }
     }
     function homeRails() {
         if (path !== '/') return;
@@ -2575,16 +2830,23 @@
     window.addEventListener('pageshow', () => { if (resumeLookupAbort.signal.aborted) resumeLookupAbort = new AbortController(); });
     function enrichResume(items) {
         for (const item of items) {
-            if (item.title !== 'Сохранённая работа' || resumeLookups.has(item.ficId) || resumeLookups.size >= 3 || resumeLookupAbort.signal.aborted) continue;
+            if ((item.title !== 'Сохранённая работа' && item.coverUrl && item.partTitle) || resumeLookups.has(item.ficId) || resumeLookups.size >= 3 || resumeLookupAbort.signal.aborted) continue;
             resumeLookups.add(item.ficId);
             const signal = resumeLookupAbort.signal;
             FicbookCore.fetchHtml('/readfic/' + item.ficId, { signal, timeoutMs:6000, maxBytes:2 * 1024 * 1024 }).then(({ doc, url }) => {
                 if (signal.aborted || FicbookCore.readRoute(url)?.ficId !== item.ficId) return;
                 const hat = doc.querySelector('section.fanfic-hat');
-                const title = hat?.querySelector('h1')?.textContent;
+                if (!hat && !doc.querySelector('#content')) return;
+                const title = (hat?.querySelector('h1') || doc.querySelector('h1.heading'))?.textContent;
                 if (!title?.trim()) return;
-                const src = hat.querySelector('.fanfic-hat-cover img, .fanfic-hat-cover-picture img')?.getAttribute('src');
-                FicbookCore.rememberWork({ ficId:item.ficId, title, coverUrl:src ? FicbookCore.httpUrl(src, url) : null });
+                FicbookCore.rememberWork({ ficId:item.ficId, title:item.title === 'Сохранённая работа' ? title : item.title, coverUrl:FicbookCore.workCoverUrl(doc, url) });
+                const part = [...doc.querySelectorAll('.list-of-fanfic-parts a[href]')].find(link => {
+                    const route = FicbookCore.readRoute(FicbookCore.httpUrl(link.getAttribute('href'), url));
+                    return route?.ficId === item.ficId && route.partId === item.partId;
+                });
+                const partTitle = part?.querySelector('h3, .part-title')?.textContent || part?.textContent ||
+                    (item.partId === 'root' && doc.querySelector('#content') ? doc.querySelector('.title-area h2')?.textContent : null);
+                if (partTitle?.trim()) FicbookCore.rememberChapterTitle({ ficId:item.ficId, partId:item.partId, partTitle });
                 renderHomeResume();
             }).catch(() => {}); // Offline/challenge pages retain the saved chapter and progress.
         }
@@ -2597,7 +2859,9 @@
             rail.children.length === links.size && [...rail.children].every(link => {
                 const item = links.get(link.dataset.resumeKey), text = link.querySelector('.m3-resume-text'), cover = link.querySelector('.m3-resume-cover');
                 return item?.node === link && link.href === item.url && text?.children.length === 3 && cover &&
-                    [...text.children].every((n, i) => n.textContent === item.text[i]);
+                    [...text.children].every((n, i) => n.textContent === item.text[i]) && cover.childElementCount === 1 &&
+                    cover.dataset.src === item.coverUrl && (cover.firstElementChild.matches('img') ? cover.firstElementChild.getAttribute('src') === item.coverUrl :
+                        cover.firstElementChild.matches('svg') && (!item.coverUrl || cover.dataset.failedSrc === item.coverUrl));
             });
     }
     function renderHomeResume() {
@@ -2642,13 +2906,24 @@
                 });
             }
             link.href = item.url;
-            const values = [item.title, item.partTitle || 'Сохранённая глава', Math.round(item.pct * 100) + '% прочитано'];
-            links.set(key, { node:link, url:item.url, text:values });
+            // A legacy root bookmark does not prove that the work has one part.
+            const values = [item.title, item.partTitle || (item.partId === 'root' ? 'Сохранённое место' : 'Сохранённая глава'), Math.round(item.pct * 100) + '% прочитано'];
+            links.set(key, { node:link, url:item.url, text:values, coverUrl:item.coverUrl || '' });
             [...link.querySelector('.m3-resume-text').children].forEach((n, i) => { if (n.textContent !== values[i]) n.textContent = values[i]; });
             const cover = link.querySelector('.m3-resume-cover');
-            if (cover.dataset.src !== (item.coverUrl || '')) {
+            if (cover.dataset.src !== (item.coverUrl || '') || cover.childElementCount !== 1 ||
+                (item.coverUrl && !cover.dataset.failedSrc && (!cover.firstElementChild.matches('img') || cover.firstElementChild.getAttribute('src') !== item.coverUrl))) {
                 cover.dataset.src = item.coverUrl || ''; cover.replaceChildren();
-                if (item.coverUrl) { const img = document.createElement('img'); img.src = item.coverUrl; img.alt = ''; img.loading = 'lazy'; cover.append(img); }
+                delete cover.dataset.failedSrc;
+                if (item.coverUrl) {
+                    const img = document.createElement('img'); img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
+                    img.addEventListener('error', () => {
+                        if (img.parentNode === cover && cover.dataset.src === item.coverUrl) {
+                            cover.dataset.failedSrc = item.coverUrl; cover.replaceChildren(FicbookCore.createBookIcon());
+                        }
+                    }, { once:true });
+                    img.src = item.coverUrl; cover.append(img);
+                }
                 else cover.appendChild(FicbookCore.createBookIcon());
             }
         }
@@ -2661,58 +2936,90 @@
         enrichResume(items);
     }
     function initPresentation() {
-        document.querySelectorAll(PRESENTATION_CARDS).forEach(adaptPresentationCard); homeRails(); renderHomeResume();
-        let scheduled = false, refreshTimer = null; const pending = new Set();
+        document.querySelectorAll(PRESENTATION_CARDS).forEach(adaptPresentationCard); homeRails(); renderHomeResume(); syncDisclosures(); updatePageLabel();
+        let scheduled = false; const pending = new Set();
         function reconcile() {
-            if (refreshTimer !== null) clearTimeout(refreshTimer);
-            refreshTimer = null;
             scheduled = false; observer.disconnect();
             try {
                 ensureHomeStyle();
                 pending.forEach(card => { if (card.isConnected) adaptPresentationCard(card); }); pending.clear();
-                homeRails(); renderHomeResume();
+                homeRails(); renderHomeResume(); syncDisclosures(); updatePageLabel();
             } finally {
                 // One failed/removed component must never disable updates for the whole page.
                 observe();
             }
         }
         const observer = new MutationObserver(mutations => {
-            let homeChanged = !resumeHealthy();
+            let homeChanged = !resumeHealthy(), interfaceChanged = false;
             for (const m of mutations) {
                 const target = m.target.nodeType === 1 ? m.target : m.target.parentElement;
                 if (target?.closest('[data-m3-owned], #m3-home-resume')) continue;
+                if (target?.closest('[data-m3-disclosure], h1')) interfaceChanged = true;
                 const card = target?.closest(PRESENTATION_CARDS); if (card) pending.add(card);
                 for (const node of m.addedNodes) if (node.nodeType === 1) {
                     if (node.matches(PRESENTATION_CARDS)) pending.add(node);
                     node.querySelectorAll(PRESENTATION_CARDS).forEach(n => pending.add(n));
+                    if (node.matches('form, .sidebar-nav-list, h1') || node.querySelector('form, .sidebar-nav-list, h1')) interfaceChanged = true;
                     if (path === '/' && (node.matches('section.home-promo') || node.querySelector('section.home-promo'))) homeChanged = true;
                 }
                 if (target?.closest('section.home-promo')) homeChanged = true;
                 for (const node of m.removedNodes) if (node.nodeType === 1 &&
                     (node.id === 'm3-home-resume' || node.matches('section.home-promo') || node.querySelector('section.home-promo'))) homeChanged = true;
+                for (const node of m.removedNodes) if (node.nodeType === 1 &&
+                    (node.matches('[data-m3-disclosure], [data-m3-owned="disclosure"]') || node.querySelector('[data-m3-disclosure], [data-m3-owned="disclosure"]'))) interfaceChanged = true;
             }
-            if ((!pending.size && !homeChanged) || scheduled) return;
+            if ((!pending.size && !homeChanged && !interfaceChanged) || scheduled) return;
             scheduled = true;
-            // Unlike animation frames, this also runs while the document is not being painted.
-            refreshTimer = setTimeout(() => { refreshTimer = null; if (scheduled) reconcile(); }, 0);
+            // Finish adapting newly mounted site content before its next paint.
+            // Microtasks also run while a hidden page is preparing in the background.
+            queueMicrotask(() => { if (scheduled) reconcile(); });
         });
         const observe = () => observer.observe(document.body, { childList:true, subtree:true, characterData:true, attributes:true,
-            attributeFilter:['href', 'src', 'class', 'data-m3-rail', 'data-m3-compact', 'data-m3-card', 'data-m3-owned', 'data-m3-expanded', 'data-m3-request-card', 'data-m3-request', 'data-m3-request-expanded'] });
+            attributeFilter:['href', 'src', 'srcset', 'data-src', 'data-srcset', 'data-original', 'data-lazy-src', 'class', 'data-m3-rail', 'data-m3-compact', 'data-m3-card', 'data-m3-owned', 'data-m3-expanded', 'data-m3-request-card', 'data-m3-request', 'data-m3-request-expanded'] });
         observe(); window.addEventListener('storage', renderHomeResume);
+        window.addEventListener('ficbook-offline-progress', renderHomeResume);
         const refresh = () => { document.querySelectorAll(PRESENTATION_CARDS).forEach(card => pending.add(card)); reconcile(); };
-        window.addEventListener('pageshow', refresh);
-        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
+        const retryCovers = () => {
+            document.querySelectorAll('.m3-resume-cover[data-failed-src]').forEach(cover => { delete cover.dataset.failedSrc; });
+            refresh();
+        };
+        window.addEventListener('pageshow', retryCovers);
+        window.addEventListener('online', retryCovers);
+        document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') retryCovers(); });
     }
 
     // ─── Init ────────────────────────────────────────────────────────────────────
-    function init() {
-        // Если наши элементы уже в DOM когда вызывается init — JS-процесс был
-        // убит и восстановлен после блокировки экрана, listeners мертвы.
-        // reload() убьёт наш DOM → следующий вызов init() пройдёт чисто.
-        if (document.getElementById('m3-top-bar') || document.getElementById('m3-bottom-nav')) {
-            location.reload();
-            return;
+    let navigationTop = null, navigationBottom = null, initialized = false;
+    function attachTopBarActions() {
+        const searchSlot=document.getElementById('m3-search-slot'), notificationsSlot=document.getElementById('m3-notifications-slot');
+        if (!searchSlot || !notificationsSlot) return;
+        const actions=document.querySelector('.top-bar .top-bar-actions');
+        for (const [slot,selector] of [[searchSlot,'.site-search'],[notificationsSlot,'.d-contents']]) {
+            const icon=navigationTop?._m3ToolbarIcons?.get(slot.id);if(icon && icon.parentElement!==slot)slot.prepend(icon);
+            const previous=slot.querySelector(':scope > '+selector), node=actions?.querySelector(selector) || previous;
+            if (node && node.parentElement!==slot) {if(previous && previous!==node)previous.remove();slot.appendChild(node);}
+            const controls=node ? [node,...node.querySelectorAll('button,a,[role="button"],svg,input,i')] : [];
+            const ready=controls.some(control=>!control.closest('.site-search-panel,.search-dropdown,.dropdown-menu,.notifications-dropdown-content,[role="menu"],[role="listbox"],[role="dialog"],[hidden],.hidden') &&
+                (control.matches('svg,input,i') || (control.matches('button,a,[role="button"]') && (control.querySelector('svg,i') || control.textContent.trim()))));
+            if(slot.hasAttribute('data-m3-action-ready')!==ready)slot.toggleAttribute('data-m3-action-ready',ready);
         }
+    }
+    function mountNavigation() {
+        const parent = document.body || document.documentElement;
+        if (!parent) return;
+        navigationTop ||= buildTopBar();
+        navigationBottom ||= buildNav(displayProfileInfo());
+        if (navigationTop.parentElement !== parent) parent.prepend(navigationTop);
+        if (navigationBottom.parentElement !== parent) parent.appendChild(navigationBottom);
+        if (document.readyState!=='loading') attachTopBarActions();
+        if (initialized) syncProfileLabel();
+    }
+
+    function init() {
+        if (initialized) return;
+        initialized = true;
+        mountNavigation();
+        updatePageLabel();
         removeAds();
         applyAllBlocks();
         tagCardsWithDirection();
@@ -2734,71 +3041,30 @@
             setTimeout(() => w.disconnect(), 15000);
         }
 
-        if (!document.getElementById('m3-top-bar')) {
-            const main = document.querySelector('main') || document.querySelector('.book-inner') || document.body;
-
-            // Вставляем top bar немедленно — без ожидания Vue-компонентов.
-            // Поиск и уведомления переместятся позже когда Vue их смонтирует.
-            main.insertBefore(buildTopBar(), main.firstChild);
-            revealPage();
-
-            // Перемещаем .site-search и .d-contents (уведомления) в #m3-search-row
-            // когда Vue их смонтирует. Ficbook использует эти классы (не устаревшие
-            // .header-search / .vue-dropdown).
-            const attachTopBarActions = () => {
-                const searchRow = document.getElementById('m3-search-row');
-                if (!searchRow) return false;
-                const topBarActions = document.querySelector('.top-bar .top-bar-actions');
-                if (!topBarActions) return false;
-
-                const siteSearch = topBarActions.querySelector('.site-search');
-                const dContents = topBarActions.querySelector('.d-contents');
-
-                if (siteSearch && !searchRow.contains(siteSearch)) {
-                    searchRow.insertBefore(siteSearch, searchRow.firstChild);
-                    document.getElementById('m3-search-placeholder')?.remove();
-                }
-                if (dContents && !searchRow.contains(dContents)) {
-                    searchRow.appendChild(dContents);
-                }
-                // Отключаем только когда оба на месте
-                return searchRow.contains(siteSearch) && searchRow.contains(dContents);
-            };
-
-            if (!attachTopBarActions()) {
-                const actionsObs = new MutationObserver(() => {
-                    if (attachTopBarActions()) actionsObs.disconnect();
-                });
-                actionsObs.observe(document.body, { childList: true, subtree: true });
-                setTimeout(() => actionsObs.disconnect(), 10000);
-            }
-        } else {
-            // top bar уже в DOM — страницу можно показывать немедленно
-            revealPage();
-        }
-
+        attachTopBarActions();
         initPresentation();
-        if (!document.getElementById('m3-bottom-nav')) {
-            const profileInfo = getProfileInfo();
-            document.body.appendChild(buildNav(profileInfo));
-            // Если Vue ещё не отрисовал ссылку профиля — ждём и обновляем имя/href.
-            if (!profileInfo.name || profileInfo.href === '#') {
-                let profileRetryTimer;
-                const profileRetry = new MutationObserver(() => {
-                    const info = getProfileInfo();
-                    if (info.isLoggedIn) {
-                        clearTimeout(profileRetryTimer);
-                        profileRetry.disconnect();
-                        const labelEl = document.querySelector('#m3-bottom-nav a[data-tab="profile"] .m3-nav-label');
-                        if (labelEl && info.name) labelEl.textContent = info.name;
-                    }
-                });
-                const topBar = document.querySelector('.top-bar');
-                if (topBar) profileRetry.observe(topBar, { childList: true, subtree: true });
-                profileRetryTimer = setTimeout(() => profileRetry.disconnect(), 10000);
-            }
-        }
+        syncProfileLabel();
+        revealPage();
     }
+
+    // Mount before DOMContentLoaded and retain the same controls through Vue
+    // replacement and cached page returns. Reader routes never enter this script.
+    const navigationObserver = new MutationObserver(records=>{
+        const parent=document.body || document.documentElement;
+        if (navigationTop?.parentElement!==parent || navigationBottom?.parentElement!==parent) {mountNavigation();return;}
+        // Content/card updates cannot change the navigation identity or its native
+        // controls. Avoid repeatedly scanning scripts for every article mutation.
+        const relevant=records.some(record=>{
+            const target=record.target.nodeType===1 ? record.target : record.target.parentElement;
+            if(target?.closest('.top-bar,#m3-search-row,script'))return true;
+            return [...record.addedNodes,...record.removedNodes].some(node=>node.nodeType===1 &&
+                (node.matches('.top-bar,script') || node.querySelector('.top-bar,script')));
+        });
+        if(relevant)mountNavigation();
+    });
+    navigationObserver.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['alt','href','class']});
+    mountNavigation();
+    window.addEventListener('pageshow',mountNavigation);
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init);

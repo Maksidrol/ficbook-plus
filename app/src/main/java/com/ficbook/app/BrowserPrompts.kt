@@ -1,15 +1,21 @@
 package com.ficbook.app
 
 import android.app.Activity
-import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.util.Log
+import android.view.ContextThemeWrapper
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.MimeTypeMap
-import android.widget.EditText
-import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.appcompat.app.AlertDialog
 import androidx.activity.result.contract.ActivityResultContracts
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.textfield.TextInputEditText
+import com.google.android.material.textfield.TextInputLayout
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -22,13 +28,40 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptInstanceDelegate
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.TextPrompt
 
-internal class BrowserPrompts(private val activity: ComponentActivity) : GeckoSession.PromptDelegate {
+internal class AppMessages(private val activity: ComponentActivity) {
+    private val context by lazy { ContextThemeWrapper(activity, R.style.Theme_Ficbook_Messages) }
+    private var snackbar: Snackbar? = null
+    private var closed = false
+
+    fun dialog(): MaterialAlertDialogBuilder = MaterialAlertDialogBuilder(context)
+
+    fun show(text: String, long: Boolean = false) {
+        if (closed || activity.isFinishing || activity.isDestroyed) return
+        val root = activity.findViewById<View>(android.R.id.content) ?: return
+        if (!root.isAttachedToWindow) return
+        snackbar?.dismiss()
+        snackbar = Snackbar.make(context, root, text, if (long) Snackbar.LENGTH_LONG else Snackbar.LENGTH_SHORT)
+            .setTextMaxLines(4).setTextColor(Color.parseColor("#E6E1E5"))
+        snackbar?.view?.let { view ->
+            (view.layoutParams as? ViewGroup.MarginLayoutParams)?.let { params ->
+                params.bottomMargin += (80 * activity.resources.displayMetrics.density).toInt()
+                view.layoutParams = params
+            }
+        }
+        snackbar?.show()
+    }
+
+    fun close() { closed = true; snackbar?.dismiss(); snackbar = null }
+}
+
+internal class BrowserPrompts(private val activity: ComponentActivity, private val onChanged: () -> Unit = {}, private val canShow: (GeckoSession) -> Boolean = { true }, private val messages: AppMessages = AppMessages(activity)) : GeckoSession.PromptDelegate {
     private data class DialogRequest(val prompt: BasePrompt, val result: GeckoResult<PromptResponse>, val dialog: AlertDialog)
     private val dialogs = mutableMapOf<BasePrompt, DialogRequest>()
     private var closed = false
     private data class FileRequest(val prompt: FilePrompt, val result: GeckoResult<PromptResponse>)
     private var pendingFile: FileRequest? = null
     private var filePickerBusy = false
+    val hasActivePrompt: Boolean get() = dialogs.isNotEmpty() || filePickerBusy
     private val filePicker = activity.registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         filePickerBusy = false
         val request = pendingFile ?: return@registerForActivityResult
@@ -42,6 +75,7 @@ internal class BrowserPrompts(private val activity: ComponentActivity) : GeckoSe
             val selected = if (request.prompt.type == FilePrompt.Type.SINGLE) arrayOf(uris.first()) else uris.toTypedArray()
             respond(request.prompt, request.result) { request.prompt.confirm(activity.applicationContext, selected) }
         } else respond(request.prompt, request.result) { request.prompt.dismiss() }
+        onChanged()
     }
 
     private fun respond(prompt: BasePrompt, result: GeckoResult<PromptResponse>, response: () -> PromptResponse) {
@@ -65,41 +99,53 @@ internal class BrowserPrompts(private val activity: ComponentActivity) : GeckoSe
             }
         })
         dialog.setOnCancelListener { respond(prompt, result, cancel) }
-        dialog.setOnDismissListener { dialogs.remove(prompt); respond(prompt, result, cancel) }
-        try { dialog.show() }
+        dialog.setOnDismissListener { dialogs.remove(prompt); respond(prompt, result, cancel); onChanged() }
+        try { dialog.show(); onChanged() }
         catch (error: Exception) {
             dialogs.remove(prompt); respond(prompt, result, cancel)
             Log.w("Ficbook", "Prompt UI unavailable: " + error.javaClass.simpleName)
+            onChanged()
         }
     }
 
     override fun onAlertPrompt(session: GeckoSession, prompt: AlertPrompt): GeckoResult<PromptResponse> {
+        if (!canShow(session)) return GeckoResult.fromValue(prompt.dismiss())
         val result = GeckoResult<PromptResponse>()
-        show(prompt, result, AlertDialog.Builder(activity).setMessage(prompt.message)
+        show(prompt, result, messages.dialog().setMessage(prompt.message)
             .setPositiveButton(android.R.string.ok) { _, _ -> respond(prompt, result) { prompt.dismiss() } }.create())
         return result
     }
 
     override fun onButtonPrompt(session: GeckoSession, prompt: ButtonPrompt): GeckoResult<PromptResponse> {
+        if (!canShow(session)) return GeckoResult.fromValue(prompt.dismiss())
         val result = GeckoResult<PromptResponse>()
-        show(prompt, result, AlertDialog.Builder(activity).setMessage(prompt.message)
+        show(prompt, result, messages.dialog().setMessage(prompt.message)
             .setPositiveButton(android.R.string.ok) { _, _ -> respond(prompt, result) { prompt.confirm(ButtonPrompt.Type.POSITIVE) } }
             .setNegativeButton(android.R.string.cancel) { _, _ -> respond(prompt, result) { prompt.confirm(ButtonPrompt.Type.NEGATIVE) } }.create())
         return result
     }
 
     override fun onTextPrompt(session: GeckoSession, prompt: TextPrompt): GeckoResult<PromptResponse> {
+        if (!canShow(session)) return GeckoResult.fromValue(prompt.dismiss())
         val result = GeckoResult<PromptResponse>()
-        val input = EditText(activity).apply { setText(prompt.defaultValue ?: "") }
-        show(prompt, result, AlertDialog.Builder(activity).setMessage(prompt.message).setView(input)
+        val builder = messages.dialog()
+        val field = TextInputLayout(builder.context).apply {
+            boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
+            val padding = (24 * resources.displayMetrics.density).toInt()
+            setPadding(padding, 0, padding, 0)
+        }
+        val input = TextInputEditText(field.context).apply { setText(prompt.defaultValue ?: "") }
+        field.addView(input, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        show(prompt, result, builder.setMessage(prompt.message).setView(field)
             .setPositiveButton(android.R.string.ok) { _, _ -> respond(prompt, result) { prompt.confirm(input.text.toString()) } }
             .setNegativeButton(android.R.string.cancel) { _, _ -> respond(prompt, result) { prompt.dismiss() } }.create())
         return result
     }
 
     override fun onBeforeUnloadPrompt(session: GeckoSession, prompt: BeforeUnloadPrompt): GeckoResult<PromptResponse> {
+        if (!canShow(session)) return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.ALLOW))
         val result = GeckoResult<PromptResponse>()
-        show(prompt, result, AlertDialog.Builder(activity).setMessage("Покинуть страницу?")
+        show(prompt, result, messages.dialog().setMessage("Покинуть страницу?")
             .setPositiveButton("Покинуть") { _, _ -> respond(prompt, result) { prompt.confirm(AllowOrDeny.ALLOW) } }
             .setNegativeButton("Остаться") { _, _ -> respond(prompt, result) { prompt.confirm(AllowOrDeny.DENY) } }.create(),
             cancel = { prompt.confirm(AllowOrDeny.DENY) })
@@ -107,6 +153,7 @@ internal class BrowserPrompts(private val activity: ComponentActivity) : GeckoSe
     }
 
     override fun onFilePrompt(session: GeckoSession, prompt: FilePrompt): GeckoResult<PromptResponse> {
+        if (!canShow(session)) return GeckoResult.fromValue(prompt.dismiss())
         val result = GeckoResult<PromptResponse>()
         if (closed || filePickerBusy || prompt.type == FilePrompt.Type.FOLDER) {
             respond(prompt, result) { prompt.dismiss() }; return result
@@ -131,7 +178,7 @@ internal class BrowserPrompts(private val activity: ComponentActivity) : GeckoSe
         catch (_: Exception) {
             pendingFile = null; filePickerBusy = false
             respond(prompt, result) { prompt.dismiss() }
-            Toast.makeText(activity, "Не удалось открыть выбор файла", Toast.LENGTH_SHORT).show()
+            messages.show("Не удалось открыть выбор файла")
         }
         return result
     }
@@ -150,5 +197,6 @@ internal class BrowserPrompts(private val activity: ComponentActivity) : GeckoSe
             entry.dialog.dismiss()
         }
         filePicker.unregister()
+        messages.close()
     }
 }
