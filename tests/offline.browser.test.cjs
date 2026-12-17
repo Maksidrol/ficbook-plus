@@ -19,21 +19,42 @@ async function returnToLibrary(page) {
   await page.getByRole('button',{name:'Выйти из читалки',exact:true}).click();
   await page.locator('.offline-work').waitFor();
 }
-async function setup(browser, { work=storeSeed(), extraWorks=[], initial='http://127.0.0.1/offline.html', responseFor, noWork=false, preferences={value:null,updated:0}, pendingDownload=null, beforeNative, nativeFailure=()=>null, waitUntil='domcontentloaded', network={online:true}, requestGate={blockedMs:0,waitMs:0,busy:false}, imageResult={data:''}, restoredSite=false, handshakeOnly=false }={}) {
+async function setup(browser, { work=storeSeed(), extraWorks=[], initial='http://127.0.0.1/offline.html', responseFor, noWork=false, preferences={value:null,updated:0}, pendingDownload=null, beforeNative, beforePage, nativeFailure=()=>null, waitUntil='domcontentloaded', network={online:true}, requestGate={blockedMs:0,waitMs:0,busy:false}, imageResult={data:''}, restoredSite=false, handshakeOnly=false, uiScale={value:null,revision:0}, backgroundDownloads=false }={}) {
   const works = new Map([...(noWork?[]:[[work.id,copy(work)]]),...extraWorks.map(w=>[w.id,copy(w)])]), messages=[], requests=[], errors=[];
-  const updates=new Map();
+  const updates=new Map(),orphanProgress=new Map();
   const context = await browser.newContext({viewport:{width:390,height:844}});
-  let preparedSite=null,siteTicket=null;
-  const describe = id => { const w=works.get(id);if(!w)throw Error('Работа не загружена');return {...copy(w),chapters:w.chapters.map(c=>({...c,saved:Object.hasOwn(w.html,c.id)})),saved:w.chapters.filter(c=>Object.hasOwn(w.html,c.id)).length,bytes:Object.values(w.html).join('').length}; };
+  let preparedSite=null,siteTicket=null,worker=null,workerReady=false,pendingWorker=null;
+  const background={busy:false,revision:0};
+  const broadcast=async()=>{await Promise.allSettled(context.pages().filter(page=>page!==worker&&!page.isClosed()).map(page=>page.evaluate(state=>window.__sendNative?.({type:'background-download-state',state}),copy(background))));};
+  const dispatchWorker=async()=>{if(workerReady&&pendingWorker){const command=pendingWorker;pendingWorker=null;workerReady=false;await worker.evaluate(command=>window.__sendNative(command),command);}};
+  const describe = id => { const w=works.get(id);if(!w)throw Error('Работа не загружена');const last=w.progress.values['fic_last_active_'+id]||'',resumePart=last||w.chapters[0]?.id||'',resume=w.chapters.find(c=>c.id===resumePart);return {...copy(w),chapters:w.chapters.map(c=>({...c,saved:Object.hasOwn(w.html,c.id)})),saved:w.chapters.filter(c=>Object.hasOwn(w.html,c.id)).length,bytes:Object.values(w.html).join('').length,resumePart,resumeAvailable:!!resume&&Object.hasOwn(w.html,resumePart),hasResume:!!last,resumeMissing:!!last&&!resume}; };
   const describeDownload=id=>{const base=describe(id), stage=updates.get(id);if(!stage)return base;return {...base,...copy(stage.meta),staged:true,chapters:stage.meta.chapters.map(c=>({...c,saved:Object.hasOwn(stage.html,c.id)})),saved:stage.meta.chapters.filter(c=>Object.hasOwn(stage.html,c.id)).length};};
   await context.exposeBinding('__offlineNative', async (source,message) => {
-    messages.push(copy(message)); if(message.type==='capabilities-request')return {type:'native-capabilities',offline:true}; if(message.type!=='offline-request')return null;
+    messages.push({...copy(message),...(backgroundDownloads?{testSource:source.page.url()}: {})});
+    const isWorker=new URL(source.page.url()).pathname==='/download_worker.html';
+    if(message.type==='capabilities-request')return {type:'native-capabilities',offline:true,...(!isWorker?{uiScale:copy(uiScale)}:{}),...(backgroundDownloads&&!isWorker?{backgroundDownloads:true,downloads:copy(background)}:{})};
+    if(backgroundDownloads&&message.type==='worker-ready'){worker=source.page;workerReady=true;await dispatchWorker();return null;}
+    if(backgroundDownloads&&['download-status','worker-finished'].includes(message.type)){
+      if(message.runId===background.runId){Object.assign(background,message.detail,{title:message.detail.title||background.title||'',busy:message.type!=='worker-finished',revision:background.revision+1});await broadcast();}return null;
+    }
+    if(message.type!=='offline-request')return null;
     const {action,data={}}=message;
     try {
-      if(beforeNative)await beforeNative(message);
+      if(beforeNative)await beforeNative(message,source);
       const failure=nativeFailure(action,data);if(failure)throw Error(failure);
       let result={};
-      if(action==='back-site') { if(!network.online)throw Error('Нет подключения к интернету'); result={opened:restoredSite}; }
+      if(action==='background-download'){
+        if(data.op==='start'){
+          if(background.busy&&background.work!==data.work)throw Error('Другая работа уже скачивается');
+          if(!background.busy){Object.assign(background,{work:data.work,runId:'run-'+(background.revision+1),state:'preparing',update:data.update===true,stored:false,title:data.title||'',saved:0,total:0,error:'',text:'Скачивание',busy:true,revision:background.revision+1});pendingWorker={type:'download-command',op:'start',work:data.work,update:data.update,runId:background.runId};await broadcast();await dispatchWorker();}
+        }else if(data.op==='pause'&&background.busy&&background.work===data.work&&(!data.runId||data.runId===background.runId))await worker.evaluate(command=>window.__sendNative(command),{type:'download-command',op:'pause',work:data.work,runId:background.runId});
+        result=copy(background);
+      }
+      else if(action==='back-site') {
+        if(!network.online)throw Error('Нет подключения к интернету');
+        if(restoredSite && preparedSite && ['ready','challenge'].includes(await preparedSite.evaluate(()=>FicbookCore.homeState(true)))){siteTicket='restore-ticket';result={ready:true,ticket:siteTicket};}
+        else result={opened:false};
+      }
       else if(action==='check-site') {
         if(!network.online)throw Error('Нет подключения к интернету. Скачанное доступно без сети');
         const candidate=preparedSite||await context.newPage();
@@ -65,11 +86,16 @@ async function setup(browser, { work=storeSeed(), extraWorks=[], initial='http:/
         const url=new URL(data.url),part=url.pathname.split('/')[3];
         assert.equal(url.hostname,'ficbook.net'); assert.equal(url.pathname.split('/')[2],data.work);
         requests.push({url:url.href,type:'native'});
-        result={html:documentHtml(part?chapter(Number(part)):workCard())};
+        result=requestGate.blockedMs>0?{...requestGate,limited:true}:{html:documentHtml(part?chapter(Number(part)):workCard())};
       }
-      else if(action==='list')result={total:works.size,offset:data.offset||0,works:[...works.values()].sort((a,b)=>(b.progress.updated||b.modified)-(a.progress.updated||a.modified)||b.modified-a.modified||a.id.localeCompare(b.id)).slice(data.offset||0,(data.offset||0)+40).map(item=>{const w=describe(item.id);delete w.card;const last=w.progress.values['fic_last_active_'+item.id];return {...w,chapterCount:w.chapters.length,resumePart:w.chapters.find(c=>c.id===last&&c.saved)?.id||w.chapters.find(c=>c.saved)?.id||'',hasResume:w.chapters.some(c=>c.id===last&&c.saved)};})};
+      else if(action==='list'){
+        const normalize=value=>String(value||'').normalize('NFKC').toLowerCase().replace(/ё/g,'е').replace(/[\s\u00a0\u202f]+/g,' ').trim();
+        const query=normalize(data.query),filtered=[...works.values()].filter(work=>normalize(work.title).includes(query)||normalize(work.author).includes(query));
+        result={total:filtered.length,libraryTotal:works.size,query,offset:data.offset||0,works:filtered.sort((a,b)=>(b.progress.updated||b.modified)-(a.progress.updated||a.modified)||b.modified-a.modified||a.id.localeCompare(b.id)).slice(data.offset||0,(data.offset||0)+40).map(item=>{const w=describe(item.id);delete w.card;return {...w,chapterCount:w.chapters.length};})};
+      }
       else if(action==='network-state'||action==='retry-site'){result={online:network.online,validated:network.validated===true,preparing:action==='retry-site'&&network.online};}
       else if(action==='pending-download'){if(pendingDownload?.work===data.work){result=pendingDownload;pendingDownload=null;}}
+      else if(action==='ui-scale'){if(!data.migrate||uiScale.value===null){uiScale.value=data.value;uiScale.revision++;}result=copy(uiScale);}
       else if(action==='settings'){if(data.value&&data.updated>preferences.updated)Object.assign(preferences,{value:data.value,updated:data.updated});result={...preferences};}
       else if(action==='work')result=describe(data.work);
       else if(action==='download-state')result={...describeDownload(data.work),owned:works.get(data.work).token===data.token};
@@ -78,25 +104,27 @@ async function setup(browser, { work=storeSeed(), extraWorks=[], initial='http:/
       else if(action==='begin'){
         const old=works.get(data.work),meta={id:data.work,title:data.title,author:data.author,description:data.description,cover:data.cover||old?.cover||'',chapters:data.chapters,card:data.card||old?.card,update:!!old&&(data.update||updates.has(data.work)||old.status==='complete')};
         if(meta.update){const stage=updates.get(data.work)||{meta,html:{}};for(const c of stage.meta.chapters){const next=meta.chapters.find(n=>n.id===c.id);if(!next||next.title!==c.title||(next.revision||'')!==(c.revision||''))delete stage.html[c.id];}stage.meta=meta;updates.set(data.work,stage);Object.assign(old,{status:'downloading',error:'',token:data.token,update:true,hasCompleteCopy:old.status==='complete'||old.hasCompleteCopy});}
-        else works.set(data.work,{...meta,status:'downloading',error:'',modified:Date.now(),html:old?.html||{},progress:old?.progress||{updated:0,values:{}},token:data.token});
+        else {const html=old?.html||{};for(const c of old?.chapters||[]){const next=meta.chapters.find(n=>n.id===c.id);if(!next||next.title!==c.title||(next.revision||'')!==(c.revision||''))delete html[c.id];}works.set(data.work,{...meta,status:'downloading',error:'',modified:Date.now(),html,progress:old?.progress||orphanProgress.get(data.work)||{updated:0,values:{}},token:data.token});}
         result={...describeDownload(data.work),token:data.token};
       }
       else if(action==='put'){const target=updates.get(data.work)||works.get(data.work);target.html[data.part]=data.html;result=describeDownload(data.work);}
       else if(action==='finish'){const w=describeDownload(data.work);assert.equal(w.saved,w.chapters.length);const stage=updates.get(data.work);if(stage){Object.assign(works.get(data.work),stage.meta,{html:stage.html,update:false});updates.delete(data.work);}works.get(data.work).status='complete';result=describe(data.work);}
       else if(action==='pause'||action==='cancel'){const w=works.get(data.work);w.status='paused';w.error=data.error||'';}
-      else if(action==='delete'){works.delete(data.work);updates.delete(data.work);}
-      else if(action==='progress'){const w=works.get(data.work);if(w&&data.updated>w.progress.updated){Object.assign(w.progress.values,data.values);w.progress.updated=data.updated;}result=w?.progress||{};}
+      else if(action==='delete'){if(works.get(data.work))orphanProgress.set(data.work,works.get(data.work).progress);works.delete(data.work);updates.delete(data.work);if(backgroundDownloads&&!background.busy&&background.work===data.work){const revision=background.revision+1;for(const key of Object.keys(background))delete background[key];Object.assign(background,{busy:false,revision});await broadcast();}}
+      else if(action==='progress'){const w=works.get(data.work);let record=w?.progress||orphanProgress.get(data.work);if(!record&&backgroundDownloads&&background.busy&&background.work===data.work){record={updated:0,values:{}};orphanProgress.set(data.work,record);}if(record&&data.updated>record.updated){Object.assign(record.values,data.values);record.updated=data.updated;}result=record||{};}
       else if(action==='reset-progress'){const w=works.get(data.work);for(const part of data.parts){w.progress.values['fic_pos_'+data.work+'_'+part]=null;w.progress.values['fic_anchor_'+data.work+'_'+part]=null;}if(data.parts.includes(w.progress.values['fic_last_active_'+data.work]))w.progress.values['fic_last_active_'+data.work]=null;w.progress.updated=data.updated;result=w.progress;}
       return {type:'offline-result',id:message.id,ok:true,result};
     }catch(error){return {type:'offline-result',id:message.id,ok:false,error:error.message};}
   });
-  await context.addInitScript(({handshakeOnly}) => {
-    window.browser={runtime:{connectNative(){
+  await context.addInitScript(({handshakeOnly,backgroundDownloads}) => {
+    if(backgroundDownloads&&location.pathname==='/download_worker.html')Object.defineProperty(document,'visibilityState',{configurable:true,value:'hidden'});
+    window.browser={runtime:{connectNative(application){
+      if (!/^\w+(\.\w+)*$/.test(application)) throw Error('Invalid native application name');
       const listeners=[];const port={onMessage:{addListener(fn){listeners.push(fn);}},onDisconnect:{addListener(){}},postMessage(message){window.__offlineNative(message).then(response=>{if(response)listeners.forEach(fn=>fn(response));});}};
       window.__sendNative=message=>listeners.forEach(fn=>fn(message));
       if(!handshakeOnly)setTimeout(()=>listeners.forEach(fn=>fn({type:'native-capabilities',offline:true})),0);return port;
     }}};
-  },{handshakeOnly});
+  },{handshakeOnly:handshakeOnly||backgroundDownloads,backgroundDownloads});
   await context.route('**/*',async route=>{
     const url=new URL(route.request().url());requests.push({url:url.href,type:route.request().resourceType()});
     if(responseFor&&await responseFor(route,url))return;
@@ -106,20 +134,168 @@ async function setup(browser, { work=storeSeed(), extraWorks=[], initial='http:/
       return route.fulfill({contentType:name.endsWith('.js')?'application/javascript':name.endsWith('.css')?'text/css':'text/html',body:fs.readFileSync(file)});
     }
     if(url.hostname==='ficbook.net'){
+      if(backgroundDownloads && route.request().resourceType()==='fetch' && route.request().frame().page()===worker){
+        if(!network.online)return route.abort('internetdisconnected');
+        if(beforePage && await beforePage(url,route))return;
+        if(requestGate.blockedMs>0)return route.fulfill({status:429,contentType:'text/html',headers:{'Access-Control-Allow-Origin':'http://127.0.0.1','Access-Control-Allow-Credentials':'true'},body:'Too many requests'});
+      }
       const part=url.pathname.split('/')[3];const body=url.pathname==='/'?homeBody()+homePromo():part?chapter(Number(part)):workCard();
-      return route.fulfill({contentType:'text/html',body:documentHtml(body,{bootstrap:route.request().resourceType()==='document'})});
+      return route.fulfill({contentType:'text/html',headers:{'Access-Control-Allow-Origin':'http://127.0.0.1','Access-Control-Allow-Credentials':'true'},body:documentHtml(body,{bootstrap:route.request().resourceType()==='document'})});
     }
     return route.abort();
   });
+  if(backgroundDownloads){worker=await context.newPage();worker.on('pageerror',e=>errors.push(e.message));await worker.goto('http://127.0.0.1/download_worker.html',{waitUntil:'domcontentloaded'});await worker.waitForFunction(()=>FicbookDownloads.parserReady());}
+  if(restoredSite){preparedSite=await context.newPage();preparedSite.on('pageerror',e=>errors.push(e.message));await preparedSite.goto(typeof restoredSite==='string'?restoredSite:'https://ficbook.net/',{waitUntil:'domcontentloaded'});}
   const page=await context.newPage();page.setDefaultTimeout(7000);page.on('pageerror',e=>errors.push(e.message));
   await page.goto(initial,{waitUntil});
-  return {context,page,messages,requests,errors,works,preferences,network};
+  return {context,page,messages,requests,errors,works,preferences,network,worker,background,orphanProgress,get preparedSite(){return preparedSite;}};
 }
 for(const [name,engine] of [['Firefox',firefox],['Chromium',chromium]]) {
   test(name+': offline library, downloads and shared reader',async t=>{
     require('./browser-helpers.cjs').selectBrowserCases(t);
     const browser=await engine.launch({headless:true});
     try{
+      await t.test('background requests use the shared fetch with cookies and explicitly retry a failed first request',async()=>{
+        let first=true;const credentials=[];
+        const r=await setup(browser,{noWork:true,backgroundDownloads:true,initial:'https://ficbook.net/readfic/123',beforePage:async(url,route)=>{
+          credentials.push(await route.request().allHeaders());
+          if(first){first=false;await route.abort('failed');return true;}
+        }});
+        try{
+          await r.context.addCookies([{name:'offline-download-test',value:'session',domain:'ficbook.net',path:'/',secure:true,sameSite:'None'}]);
+          await r.page.locator('.m3-offline-download').click();
+          await r.page.waitForFunction(()=>FicbookCore.backgroundDownloadState()?.state==='paused'&&!FicbookCore.backgroundDownloadState()?.busy);
+          assert.equal(await r.page.locator('.m3-offline-progress').textContent(),'Нет сети');
+          assert.equal(r.works.size,0);
+          await r.page.locator('.m3-offline-download').click();
+          await r.page.waitForFunction(()=>FicbookCore.backgroundDownloadState()?.state==='complete'&&!FicbookCore.backgroundDownloadState()?.busy);
+          assert.equal(r.works.get('123').status,'complete');
+          assert.equal(Object.keys(r.works.get('123').html).length,3);
+          assert(credentials.every(headers=>headers.cookie?.includes('offline-download-test=session')),'The extension request must send the site session');
+          assert.equal(r.messages.filter(message=>message.action==='download-page').length,0,'The worker must not use a second native HTML transport');
+          assert.deepEqual(r.errors,[]);
+        }finally{await r.context.close();}
+      });
+      await t.test('background failed update before begin preserves the old copy and retries the update from its work page',async()=>{
+        const work=storeSeed();work.status='complete';work.html={1:chapter(1),2:chapter(2),3:chapter(3)};let release;
+        const root=new Promise(r=>release=r),gate={blockedMs:0,waitMs:0,busy:false};let first=true;
+        const r=await setup(browser,{work,backgroundDownloads:true,requestGate:gate,beforePage:async url=>{if(first&&url.pathname==='/readfic/123'){first=false;await root;gate.blockedMs=15*60000;}}});
+        try {
+          await r.page.locator('[data-download-action]').waitFor();await r.page.locator('[data-download-action]').click();release();
+          await r.page.waitForFunction(()=>FicbookCore.backgroundDownloadState()?.state==='paused'&&!FicbookCore.backgroundDownloadState()?.busy);
+          assert.equal(r.works.get('123').status,'complete');assert.equal(Object.keys(r.works.get('123').html).length,3);assert.equal(r.background.update,true);
+          gate.blockedMs=0;await r.page.goto('https://ficbook.net/readfic/123');await r.page.locator('.m3-offline-download').waitFor();
+          await r.page.waitForFunction(()=>document.querySelector('.m3-offline-download').dataset.downloadState==='paused');await r.page.locator('.m3-offline-download').click();
+          await r.page.waitForFunction(()=>FicbookCore.backgroundDownloadState()?.state==='complete'&&!FicbookCore.backgroundDownloadState()?.busy);
+          assert.equal(r.requests.filter(request=>request.type==='fetch'&&new URL(request.url).pathname==='/readfic/123').length,2,'Retry must fetch the update instead of treating the old complete copy as the new result');
+          assert.equal(r.works.get('123').status,'complete');assert.deepEqual(r.errors,[]);
+        }finally{release();await r.context.close();}
+      });
+      await t.test('background preparation appears immediately without a stored work and can pause resume or remove its pending entry',async()=>{
+        let releaseRoot,releaseChapter;const root=new Promise(r=>releaseRoot=r),chapterGate=new Promise(r=>releaseChapter=r);
+        const r=await setup(browser,{noWork:true,backgroundDownloads:true,initial:'https://ficbook.net/readfic/123',beforeNative:async(message,source)=>{if(message.action==='work'&&source.page.url().includes('download_worker.html'))await root;},beforePage:async url=>{if(url.pathname.endsWith('/1'))await chapterGate;}});
+        try {
+          await r.worker.evaluate(()=>addEventListener('ficbook-worker-command',e=>{if(e.detail.op==='pause')window.workerPauseSeen=true;}));
+          await r.page.locator('.m3-offline-download').waitFor();await r.page.locator('.m3-offline-download').click();
+          await r.page.goto('http://127.0.0.1/offline.html');await r.page.locator('.offline-work[data-pending="true"]').waitFor();
+          assert.equal(await r.page.locator('.offline-download-status').textContent(),'Скачивание');assert.equal(await r.page.locator('.offline-continue').isDisabled(),true);
+          assert.equal(await r.page.locator('.offline-work-title').getAttribute('aria-disabled'),'true');
+          await r.page.goto('https://ficbook.net/readfic/123/1');await r.page.locator('#m3-fab').waitFor();await scrollToFraction(r.page,.45);
+          await r.page.evaluate(()=>FicbookDownloads.syncProgress('123','1'));assert(r.orphanProgress.get('123').updated>0);
+          await r.page.goto('http://127.0.0.1/offline.html');await r.page.locator('.offline-work[data-pending="true"]').waitFor();
+          await r.page.locator('[data-download-action]').click();await r.worker.waitForFunction(()=>window.workerPauseSeen);releaseRoot();
+          await r.page.waitForFunction(()=>!FicbookCore.backgroundDownloadState()?.busy);assert.equal(r.works.size,0);assert.equal(r.requests.filter(request=>request.type==='fetch').length,0,'Pause during preparation must not start an HTTP request');
+          r.page.once('dialog',dialog=>dialog.accept());await r.page.locator('[data-delete-action]').click();
+          await r.page.waitForFunction(()=>!document.querySelector('.offline-work'));assert.equal(r.background.work,undefined);
+          await r.page.goto('https://ficbook.net/readfic/123');await r.page.locator('.m3-offline-download').waitFor();await r.page.locator('.m3-offline-download').click();
+          await r.page.goto('http://127.0.0.1/offline.html');await r.page.locator('.offline-work[data-pending="false"]').waitFor();
+          assert.equal(r.works.size,1);assert.equal(await r.page.locator('.offline-work-title').getAttribute('aria-disabled'),null);releaseChapter();
+          await r.page.waitForFunction(()=>FicbookCore.backgroundDownloadState()?.state==='complete'&&!FicbookCore.backgroundDownloadState()?.busy);
+          assert.equal(await r.page.locator('.offline-work').count(),1);assert.equal(Object.keys(r.works.get('123').html).length,3);assert(Math.abs(Number(r.works.get('123').progress.values.fic_pos_123_1)-.45)<.03);assert.deepEqual(r.errors,[]);
+        }finally{releaseRoot();releaseChapter();await r.context.close();}
+      });
+      await t.test('background download survives page navigation and shares progress pause and continuation across screens',async()=>{
+        const work=storeSeed();work.html={};let releaseTwo,releaseThree;
+        const two=new Promise(r=>releaseTwo=r),three=new Promise(r=>releaseThree=r);
+        const preferences={value:JSON.stringify({fontSize:26}),updated:Date.now()},gate={blockedMs:0,waitMs:0,busy:false};
+        const r=await setup(browser,{work,preferences,requestGate:gate,backgroundDownloads:true,initial:'https://ficbook.net/readfic/123',beforeNative:async message=>{if(message.action==='put'&&message.data.part==='1')gate.waitMs=100;},beforePage:async url=>{const part=url.pathname.split('/')[3];if(part==='2')await two;if(part==='3')await three;}});
+        try {
+          await r.page.locator('.m3-offline-download').waitFor();
+          await r.worker.evaluate(()=>addEventListener('ficbook-worker-command',e=>{if(e.detail.op==='pause')window.workerPauseSeen=true;}));
+          await r.page.locator('.m3-offline-download').click();
+          await r.worker.waitForFunction(()=>FicbookDownloads.currentDownload()?.saved===1);
+          assert.equal(await r.worker.evaluate(()=>document.visibilityState),'hidden');
+          await r.page.waitForFunction(()=>FicbookCore.backgroundDownloadState()?.state==='waiting');
+          await r.page.waitForFunction(()=>document.querySelector('.m3-offline-progress')?.textContent==='Глава 1/3');
+          gate.waitMs=0;
+          await r.page.goto('http://127.0.0.1/offline.html');await r.page.locator('.offline-work').first().waitFor();
+          await r.page.waitForFunction(()=>document.querySelector('.offline-download-status').textContent==='Глава 1/3');
+          await r.page.getByRole('searchbox',{name:'Поиск скачанных работ'}).fill('Нет такой работы');
+          await r.page.getByText('Ничего не найдено. Попробуйте другое название или автора.').waitFor();assert.equal(r.background.busy,true);
+          await r.page.getByRole('button',{name:'Очистить поиск',exact:true}).click();
+          await r.page.waitForFunction(()=>document.querySelector('.offline-download-status')?.textContent==='Глава 1/3');
+          assert.equal(await r.page.locator('[data-download-action]').getAttribute('aria-label'),'Приостановить');
+          await r.page.locator('.offline-continue').click();await r.page.locator('#m3-fab').waitFor();
+          await scrollToFraction(r.page,.4);await returnToLibrary(r.page);
+          assert(r.works.get('123').progress.updated>0);
+          assert.equal(r.messages.filter(m=>m.action==='background-download'&&m.data.op==='pause').length,0);
+          await r.page.evaluate(()=>FicbookCore.requestNative('background-download',{op:'pause',work:'123',runId:'obsolete-run'}));assert.equal(r.background.busy,true);
+          await r.page.locator('[data-download-action]').click();await r.worker.waitForFunction(()=>window.workerPauseSeen);releaseTwo();
+          await r.page.waitForFunction(()=>FicbookCore.backgroundDownloadState()?.busy===false);
+          assert.equal(r.works.get('123').status,'paused');assert.equal(Object.keys(r.works.get('123').html).length,1);
+          await r.page.goto('https://ficbook.net/readfic/123');await r.page.locator('.m3-offline-download').waitFor();
+          await r.page.locator('.m3-offline-download').click();await r.worker.waitForFunction(()=>FicbookDownloads.currentDownload()?.saved===2);
+          const saved=storeSeed();saved.id='456';saved.status='complete';saved.modified=1;saved.html={1:chapter(1),2:chapter(2),3:chapter(3)};r.works.set('456',saved);
+          const other=await r.context.newPage();other.on('pageerror',e=>r.errors.push(e.message));await other.goto('https://ficbook.net/readfic/456');await other.locator('.m3-offline-download').waitFor();
+          await other.waitForFunction(()=>document.querySelector('.m3-offline-download')?.dataset.downloadState==='complete');assert.equal(await other.locator('.m3-offline-download').isDisabled(),false);
+          await other.locator('.m3-offline-download').click();assert(r.messages.some(m=>m.action==='open'&&m.data.work==='456'));assert.equal(r.background.busy,true);await other.close();
+          await r.page.goto('http://127.0.0.1/offline.html');await r.page.locator('.offline-work').first().waitFor();
+          await r.page.waitForFunction(()=>document.querySelector('.offline-download-status').textContent==='Глава 2/3');
+          releaseThree();await r.page.waitForFunction(()=>FicbookCore.backgroundDownloadState()?.state==='complete'&&!FicbookCore.backgroundDownloadState()?.busy);
+          assert.equal(r.works.get('123').status,'complete');assert.equal(Object.keys(r.works.get('123').html).length,3);
+          assert.equal(r.requests.filter(req=>req.type==='fetch'&&new URL(req.url).pathname==='/readfic/123/1').length,1,'Saved chapters must not be requested again');
+          assert.equal(JSON.parse(r.preferences.value).fontSize,26,'The worker must never upload default reader settings');
+          assert(r.works.get('123').progress.updated>0,'Completion must preserve concurrent reading progress');
+          assert.equal(r.messages.filter(m=>m.action==='download-control'&&m.data.op==='acquire'&&!m.testSource.includes('download_worker.html')).length,0);
+          assert.deepEqual(r.errors,[]);
+        }finally{releaseTwo();releaseThree();await r.context.close();}
+      });
+      await t.test('background server limit preserves chapters and never retries after navigation or duplicate start',async()=>{
+        const work=storeSeed();work.html={};const gate={blockedMs:0,waitMs:0,busy:false};let release;
+        const wait=new Promise(r=>release=r);
+        const r=await setup(browser,{work,requestGate:gate,backgroundDownloads:true,initial:'https://ficbook.net/readfic/123',beforePage:async url=>{if(url.pathname.endsWith('/2')){await wait;gate.blockedMs=15*60000;}}});
+        try {
+          await r.page.locator('.m3-offline-download').waitFor();
+          await r.page.evaluate(()=>Promise.all([FicbookDownloads.download('123'),FicbookDownloads.download('123')]));
+          await r.worker.waitForFunction(()=>FicbookDownloads.currentDownload()?.saved===1);
+          assert.equal(r.messages.filter(m=>m.action==='download-control'&&m.data.op==='acquire').length,1);
+          await r.page.goto('http://127.0.0.1/offline.html');await r.page.locator('.offline-work').waitFor();release();
+          await r.page.waitForFunction(()=>FicbookCore.backgroundDownloadState()?.state==='paused'&&!FicbookCore.backgroundDownloadState()?.busy);
+          assert.equal(Object.keys(r.works.get('123').html).length,1);const count=r.requests.filter(req=>req.type==='fetch').length;
+          await r.page.reload();await r.page.locator('.offline-work').waitFor();await r.page.waitForTimeout(200);
+          assert.equal(r.requests.filter(req=>req.type==='fetch').length,count);
+          assert.equal(await r.page.locator('.offline-download-status').textContent(),'Ограничение сервера');
+          await r.page.goto('https://ficbook.net/readfic/123');await r.page.locator('.m3-offline-download').waitFor();await r.page.waitForFunction(()=>document.querySelector('.m3-offline-progress')?.textContent==='Ограничение сервера');assert.equal(r.requests.filter(req=>req.type==='fetch').length,count);
+          assert.deepEqual(r.errors,[]);
+        }finally{release();await r.context.close();}
+      });
+      await t.test('shared general scale survives offline library card and reader without changing story font',async()=>{
+        const scale={value:1.5,revision:2};const r=await setup(browser,{uiScale:scale});
+        try {
+          await r.page.locator('.offline-work').waitFor();
+          await r.page.waitForFunction(()=>getComputedStyle(document.querySelector('.offline-library h1')).fontSize==='37.5px');
+          assert.equal(await r.page.locator('.offline-work h2').evaluate(n=>parseFloat(getComputedStyle(n).fontSize)),27);
+          await r.page.locator('.offline-continue').click();await r.page.locator('#m3-fab').waitFor();
+          assert.equal(await r.page.evaluate(()=>FicbookCore.getUiScale()),1.5);
+          const story=await r.page.locator('#content p').first().evaluate(n=>getComputedStyle(n).fontSize);
+          await r.page.evaluate(()=>FicbookCore.setUiScale(2));
+          await r.page.waitForFunction(()=>FicbookCore.getUiScale()===2);
+          assert.equal(await r.page.locator('#content p').first().evaluate(n=>getComputedStyle(n).fontSize),story);
+          await returnToLibrary(r.page);
+          await r.page.waitForFunction(()=>getComputedStyle(document.querySelector('.offline-library h1')).fontSize==='50px');
+          assert.equal(scale.value,2);assert.deepEqual(r.errors,[]);
+        }finally{await r.context.close();}
+      });
       await t.test('icon buttons preserve backgrounds, primary actions and offline navigation',async()=>{
         const {verifyIconFeedback}=require('./browser-helpers.cjs');const r=await setup(browser);
         try {
@@ -216,14 +392,19 @@ for(const [name,engine] of [['Firefox',firefox],['Chromium',chromium]]) {
         }finally{await r.context.close();}
       });
       await t.test('same reader opens saved chapters, preserves missing-chapter content and makes no network fetch',async()=>{
-        const r=await setup(browser);try{
+        const work=storeSeed();work.chapters[1].title='Длинное название скачанной главы '.repeat(8);work.chapters[2].title='ДлинноеНазваниеНедоступнойГлавы'.repeat(8);
+        const r=await setup(browser,{work});try{
           await r.page.getByRole('button',{name:'Продолжить чтение',exact:true}).click();await r.page.locator('#m3-fab').waitFor();
           assert.equal(await r.page.locator('#content').getAttribute('data-audit-part'),'1');
           assert.equal(await r.page.locator('.offline-reader-library').count(),0);
           await r.page.locator('#m3-fab').click();
           await r.page.getByRole('button',{name:'Открыть оглавление',exact:true}).click();
           await r.page.waitForFunction(()=>document.querySelectorAll('.m3-ch-item').length===3);
-          assert.deepEqual(await r.page.locator('.m3-ch-item .m3-ch-item-title').allTextContents(),['1. Part 1','2. Part 2','3. Part 3']);
+          assert.deepEqual(await r.page.locator('.m3-ch-item .m3-ch-item-title').allTextContents(),work.chapters.map((ch,i)=>(i+1)+'. '+ch.title));
+          await r.page.setViewportSize({width:320,height:568});
+          const rows=await r.page.locator('.m3-ch-item').evaluateAll(nodes=>nodes.map(n=>{const box=n.getBoundingClientRect(),info=n.querySelector('.m3-ch-item-info-col').getBoundingClientRect();return {top:box.top,bottom:box.bottom,infoTop:info.top,infoBottom:info.bottom};}));
+          rows.forEach((row,i)=>{assert(row.infoTop>=row.top+7&&row.infoBottom<=row.bottom-7,JSON.stringify(row));if(i)assert(row.top>=rows[i-1].bottom,JSON.stringify(row));});
+          await r.page.setViewportSize({width:390,height:844});
           assert.equal(await r.page.locator('.m3-ch-item.is-selected .m3-ch-item-title').textContent(),'1. Part 1');
           await r.page.getByRole('button',{name:'Обновить список глав',exact:true}).click();
           await r.page.waitForFunction(()=>document.querySelectorAll('.m3-ch-item').length===3);
@@ -236,6 +417,46 @@ for(const [name,engine] of [['Firefox',firefox],['Chromium',chromium]]) {
           await r.page.getByRole('status').filter({hasText:'Эта глава ещё не скачана'}).waitFor();
           assert.equal(await r.page.locator('#content').getAttribute('data-audit-part'),'2');assert.equal(r.page.url(),before);
           await returnToLibrary(r.page);
+          assert.equal(r.requests.filter(x=>new URL(x.url).hostname==='ficbook.net').length,0);assert.deepEqual(r.errors,[]);
+        }finally{await r.context.close();}
+      });
+      await t.test('partial continuation waits for the exact saved chapter and idle failures never lock retry',async()=>{
+        const work=storeSeed();work.progress={updated:Date.now(),values:{fic_last_active_123:'3',fic_pos_123_3:'0.7'}};
+        const r=await setup(browser,{work,backgroundDownloads:true});try{
+          await r.page.locator('.offline-work').waitFor();
+          assert.equal(await r.page.locator('.offline-continue').isDisabled(),true);
+          await r.page.getByText('Глава продолжения ещё не скачана',{exact:true}).waitFor();
+          Object.assign(r.background,{work:'123',state:'paused',busy:false,stored:true,stopping:true,saved:2,total:3,error:'Загрузка не отвечает',revision:50});
+          await r.page.evaluate(state=>window.__sendNative({type:'background-download-state',state}),copy(r.background));
+          await r.page.waitForFunction(()=>!document.querySelector('[data-download-action]').disabled);
+          assert.equal(await r.page.locator('.offline-continue').isDisabled(),true);
+          await r.page.getByRole('link',{name:work.title,exact:true}).click();await r.page.locator('#m3-book-card-root').waitFor();
+          const cardUrl=r.page.url();await r.page.locator('.m3-card-dock-read-pill').click();
+          await r.page.getByText('Глава продолжения ещё не скачана',{exact:true}).waitFor();
+          assert.equal(r.page.url(),cardUrl);assert.equal(r.works.get('123').progress.values.fic_last_active_123,'3');
+          await r.page.locator('.m3-card-dock-chapter').first().click();await r.page.locator('#m3-fab').waitFor();
+          assert.equal(await r.page.locator('#content').getAttribute('data-audit-part'),'1');
+          await r.page.goto('http://127.0.0.1/offline.html');await r.page.locator('.offline-work').waitFor();
+          r.works.get('123').progress={updated:Date.now()+1000,values:{fic_last_active_123:'3',fic_pos_123_3:'0.7'}};
+          await r.page.reload();await r.page.locator('.offline-work').waitFor();
+          assert.equal(await r.page.locator('.offline-continue').isDisabled(),true);
+          r.works.get('123').html['3']=chapter(3,{navigation:false});
+          Object.assign(r.background,{state:'loading',busy:true,stopping:false,saved:3,error:'',revision:51});
+          await r.page.evaluate(state=>window.__sendNative({type:'background-download-state',state}),copy(r.background));
+          await r.page.waitForFunction(()=>!document.querySelector('.offline-continue').disabled);
+          await r.page.locator('.offline-continue').click();await r.page.locator('#m3-fab').waitFor();
+          assert.equal(await r.page.locator('#content').getAttribute('data-audit-part'),'3');
+          assert(Math.abs(await r.page.evaluate(()=>scrollY/(document.documentElement.scrollHeight-innerHeight))-.7)<.03);
+          delete r.works.get('123').html['3'];
+          await r.page.goto('http://127.0.0.1/offline.html?ficId=123&view=card');await r.page.locator('#m3-book-card-root').waitFor();
+          r.works.get('123').html['3']=chapter(3,{navigation:false});
+          await r.page.locator('.m3-card-dock-read-pill').click();await r.page.locator('#m3-fab').waitFor();
+          assert.equal(await r.page.locator('#content').getAttribute('data-audit-part'),'3');
+          r.works.get('123').progress={updated:Date.now()+2000,values:{fic_last_active_123:'9',fic_pos_123_9:'0.8'}};
+          await r.page.goto('http://127.0.0.1/offline.html?ficId=123');
+          await r.page.getByRole('alert').filter({hasText:'Сохранённая глава отсутствует'}).waitFor();
+          assert.equal(await r.page.locator('#clean-reader-container').count(),0);
+          assert.equal(r.works.get('123').progress.values.fic_last_active_123,'9');
           assert.equal(r.requests.filter(x=>new URL(x.url).hostname==='ficbook.net').length,0);assert.deepEqual(r.errors,[]);
         }finally{await r.context.close();}
       });
@@ -287,6 +508,57 @@ for(const [name,engine] of [['Firefox',firefox],['Chromium',chromium]]) {
           release();await r.page.waitForTimeout(150);assert.equal(await r.page.locator('.offline-work').count(),40);
           assert.equal(await r.page.locator('.offline-work h2').first().textContent(),'Работа 0');
           assert.equal(r.requests.filter(x=>new URL(x.url).hostname==='ficbook.net').length,0);assert.deepEqual(r.errors,[]);
+        }finally{release();await r.context.close();}
+      });
+      await t.test('library search appears only for stored works and stays available when no matches are found',async()=>{
+        const r=await setup(browser,{noWork:true,network:{online:false}});try{
+          await r.page.getByRole('heading',{name:'Скачанное',exact:true}).waitFor();
+          const input=r.page.getByRole('searchbox',{name:'Поиск скачанных работ'});
+          assert.equal(await input.count(),0);
+          r.works.set('123',copy(storeSeed(true)));await r.page.reload();await input.waitFor();
+          await input.fill('Ничего подобного');await r.page.getByText('Ничего не найдено. Попробуйте другое название или автора.').waitFor();
+          assert.equal(await input.isVisible(),true);assert.equal(await input.inputValue(),'Ничего подобного');
+          await r.page.getByRole('button',{name:'Очистить поиск',exact:true}).click();await r.page.locator('.offline-work').waitFor();
+          await input.fill('Скачанная');await r.page.waitForFunction(()=>document.querySelector('.offline-library-results')?.getAttribute('aria-busy')==='false');
+          r.page.once('dialog',dialog=>dialog.accept());await r.page.locator('[data-delete-action]').click();
+          await r.page.waitForFunction(()=>document.querySelector('.offline-search')?.hidden===true);
+          assert.equal(await input.count(),0);assert.equal(new URL(r.page.url()).searchParams.has('q'),false);assert.equal(r.works.size,0);
+          r.works.set('456',{...copy(storeSeed(true)),id:'456',title:'Другая книга'});await r.page.reload();await input.waitFor();
+          assert.equal(await input.inputValue(),'');assert.equal(await r.page.locator('.offline-work h2').textContent(),'Другая книга');
+          assert.equal(r.requests.filter(request=>new URL(request.url).hostname==='ficbook.net').length,0);assert.deepEqual(r.errors,[]);
+        }finally{await r.context.close();}
+      });
+      await t.test('library search filters the whole offline collection keeps focus pagination and reader return',async()=>{
+        const extraWorks=Array.from({length:70},(_,i)=>({...storeSeed(true),id:String(1000+i),title:i>=1&&i<=50?'Сказка '+i:'История '+i,author:'',modified:10000-i}));
+        extraWorks[64].title='Снежный лёд';extraWorks[64].author='Мария Петрова';extraWorks[63].title='История 100%_';
+        let release,arrive;const gate=new Promise(resolve=>{release=resolve;});const arrived=new Promise(resolve=>{arrive=resolve;});let held=false;
+        const r=await setup(browser,{noWork:true,extraWorks,network:{online:false},beforeNative:async message=>{if(message.action==='list'&&message.data.query==='устаревший'&&!held){held=true;arrive();await gate;}},nativeFailure:(action,data)=>action==='list'&&data.query==='устаревший'?'Старая ошибка поиска':null});
+        try{
+          const input=r.page.getByRole('searchbox',{name:'Поиск скачанных работ'});
+          await input.waitFor();assert.equal(await r.page.locator('.offline-work').count(),40);
+          await input.fill('устаревший');await arrived;
+          await input.fill('пЕТРО');await r.page.waitForFunction(()=>document.querySelectorAll('.offline-work').length===1&&document.querySelector('.offline-work h2')?.textContent==='Снежный лёд');
+          release();await r.page.waitForTimeout(250);assert.equal(await input.inputValue(),'пЕТРО');assert.equal(await input.evaluate(n=>n===document.activeElement),true);
+          assert(!(await r.page.locator('.offline-network-status').textContent()).includes('Старая ошибка'));
+          assert.equal(await r.page.locator('.offline-work').count(),1);
+          await r.page.getByRole('link',{name:'Снежный лёд',exact:true}).click();await r.page.locator('#m3-book-card-root').waitFor();
+          await r.page.getByRole('button',{name:'Выйти из читалки',exact:true}).click();await input.waitFor();assert.equal(await input.inputValue(),'пЕТРО');assert.equal(await r.page.locator('.offline-work').count(),1);
+          await r.page.getByRole('button',{name:'Продолжить чтение',exact:true}).click();await r.page.locator('#m3-fab').waitFor();await returnToLibrary(r.page);
+          assert.equal(await input.inputValue(),'пЕТРО');assert.equal(await r.page.locator('.offline-work').count(),1);
+          await input.fill('ЛЕД');await input.press('Enter');await r.page.waitForFunction(()=>document.querySelector('.offline-library-results')?.getAttribute('aria-busy')==='false');assert.equal(await r.page.locator('.offline-work h2').textContent(),'Снежный лёд');
+          await input.fill('100%_');await r.page.waitForFunction(()=>document.querySelector('.offline-work h2')?.textContent==='История 100%_');assert.equal(await r.page.locator('.offline-work').count(),1);
+          await input.fill('СкАз');await r.page.getByRole('button',{name:'Следующие работы',exact:true}).waitFor();assert.equal(await r.page.locator('.offline-work').count(),40);
+          await r.page.getByRole('button',{name:'Следующие работы',exact:true}).click();await r.page.getByRole('button',{name:'Предыдущие работы',exact:true}).waitFor();assert.equal(await r.page.locator('.offline-work').count(),10);assert.equal(await input.inputValue(),'СкАз');
+          assert.equal(new URL(r.page.url()).searchParams.get('offset'),'40');
+          await r.page.reload();await input.waitFor();assert.equal(await input.inputValue(),'СкАз');assert.equal(await r.page.locator('.offline-work').count(),10);
+          await input.fill('Нет совпадений');await r.page.getByText('Ничего не найдено. Попробуйте другое название или автора.').waitFor();assert.equal(await r.page.locator('.offline-work').count(),0);
+          await r.page.getByRole('button',{name:'Очистить поиск',exact:true}).click();await r.page.getByRole('button',{name:'Следующие работы',exact:true}).waitFor();assert.equal(await input.inputValue(),'');assert.equal(await r.page.locator('.offline-work').count(),40);assert.equal(new URL(r.page.url()).searchParams.has('q'),false);
+          await input.fill('пЕТРО');await r.page.waitForFunction(()=>document.querySelectorAll('.offline-work').length===1);
+          const progress=copy(r.works.get('1064').progress);r.page.once('dialog',dialog=>dialog.accept());await r.page.locator('[data-delete-action]').click();
+          await r.page.getByText('Ничего не найдено. Попробуйте другое название или автора.').waitFor();assert.equal(r.works.size,69);assert.deepEqual(r.orphanProgress.get('1064'),progress);
+          await r.page.getByRole('button',{name:'Очистить поиск',exact:true}).click();await r.page.getByRole('button',{name:'Следующие работы',exact:true}).waitFor();
+          for(const [width,scale] of [[320,1],[320,2],[900,1.5]]){await r.page.setViewportSize({width,height:844});await r.page.evaluate(value=>FicbookCore.setUiScale(value),scale);await r.page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));assert.equal(await r.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);}
+          assert.equal(r.requests.filter(request=>new URL(request.url).hostname==='ficbook.net').length,0,'Offline search and saved reading must never request the site');assert.deepEqual(r.errors,[]);
         }finally{release();await r.context.close();}
       });
       await t.test('offline chapter progress returns to the website and survives another offline opening',async()=>{
@@ -646,50 +918,97 @@ for(const [name,engine] of [['Firefox',firefox],['Chromium',chromium]]) {
           await r.page.locator('#m3-downloads-button').click();await r.page.waitForTimeout(100);assert(r.messages.some(m=>m.action==='open'));assert.deepEqual(r.errors,[]);
         }finally{await r.context.close();}
       });
-      await t.test('site button keeps offline errors visible and opens only a prepared homepage',async()=>{
+      await t.test('one back arrow stays available offline and opens only a prepared website',async()=>{
         let release,arrive;const gate=new Promise(resolve=>{release=resolve;});const arrived=new Promise(resolve=>{arrive=resolve;});
         const r=await setup(browser,{noWork:true,network:{online:false},responseFor:async(route,url)=>{
           if(url.hostname==='ficbook.net'&&url.pathname==='/'){arrive();await gate;}return false;
         }});try{
           await r.page.getByRole('heading',{name:'Скачанное',exact:true}).waitFor();
-          const site=r.page.getByRole('button',{name:'Вернуться на сайт',exact:true});await site.waitFor();assert.equal(await site.isDisabled(),false);
-          assert.equal(await r.page.getByRole('button',{name:'Назад',exact:true}).count(),0);
+          const back=r.page.getByRole('button',{name:'Назад',exact:true});await back.waitFor();assert.equal(await back.isDisabled(),false);
+          assert.equal(await r.page.getByRole('button',{name:'Вернуться на сайт',exact:true}).count(),0);
+          assert.equal(await r.page.getByRole('button',{name:'На сайт',exact:true}).count(),0);
           assert.equal(await r.page.getByRole('button',{name:'Повторить',exact:true}).count(),0);
           assert.match(await r.page.getByRole('status').textContent(),/Нет подключения/);
-          const initial=r.page.url();await site.click();await r.page.getByRole('alert').filter({hasText:'Нет подключения'}).waitFor();
+          const initial=r.page.url();await back.click();await r.page.getByRole('alert').filter({hasText:'Нет подключения'}).waitFor();
           assert.equal(await r.page.locator('.offline-library > [role="alert"],.offline-library > [role="status"]').count(),1);
           assert.equal(await r.page.locator('.offline-network-status.offline-error').count(),1);
           assert.equal(r.page.url(),initial);assert.equal(r.requests.filter(x=>new URL(x.url).hostname==='ficbook.net').length,0);
           assert.equal(r.messages.filter(m=>m.action==='online').length,0);
+          await r.page.evaluate(()=>window.__sendNative({type:'back',id:98765}));
+          await r.page.waitForTimeout(100);assert(r.messages.some(m=>m.type==='back-result'&&m.id===98765&&m.handled===true));
+          assert.equal(r.page.url(),initial);assert.equal(r.messages.filter(m=>m.action==='online').length,0);
           r.network.online=true;await r.page.evaluate(()=>window.__sendNative({type:'network-state',online:true}));await r.page.waitForTimeout(100);
           assert.equal(await r.page.getByRole('alert').count(),0);
           assert.equal(await r.page.locator('.offline-library > [role="status"]').count(),1);
-          assert.equal(await site.count(),0);
-          const back=r.page.getByRole('button',{name:'Назад',exact:true});await back.waitFor();
+          assert.equal(await back.count(),1);
           const backBox=await back.boundingBox(),titleBox=await r.page.getByRole('heading',{name:'Скачанное',exact:true}).boundingBox();
           assert(backBox.x+backBox.width<=titleBox.x);assert.equal(backBox.width,40);assert.equal(backBox.height,40);
           assert.equal(await back.isDisabled(),false);assert.equal(r.page.url(),initial);assert.equal(await r.page.locator('nav').count(),0);
           await back.click();await arrived;assert.equal(await back.isDisabled(),true);assert.equal(await back.getAttribute('aria-busy'),'true');
           assert.equal(await r.page.getByRole('alert').count(),0);assert.equal(await r.page.locator('.offline-library > [role="status"]').count(),1);
           assert.equal(await back.locator('svg').count(),1);assert.equal(r.page.url(),initial);
-          await back.evaluate(b=>{b.click();b.click();});assert.equal(r.messages.filter(m=>m.action==='check-site').length,2);
+          const lists=r.messages.filter(message=>message.action==='list').length;
+          await r.page.evaluate(()=>dispatchEvent(new CustomEvent('ficbook-download-status',{detail:{work:'123',state:'paused',busy:false,stored:true}})));
+          await r.page.waitForTimeout(100);assert(r.messages.filter(message=>message.action==='list').length>lists);assert.equal(await back.isDisabled(),true);
+          await back.evaluate(b=>{b.click();b.click();});assert.equal(r.messages.filter(m=>m.action==='check-site').length,1);
           assert.equal(r.messages.filter(m=>m.action==='online').length,0);release();
-          await r.page.waitForFunction(()=>document.querySelector('[data-online-site]')?.getAttribute('aria-busy')==='false');
+          await r.page.waitForFunction(()=>document.querySelector('[data-library-back]')?.getAttribute('aria-busy')==='false');
           assert.equal(await r.page.locator('.offline-library > [role="alert"],.offline-library > [role="status"]').count(),1);
           assert(r.messages.some(m=>m.action==='online'&&m.data.path==='/'&&m.data.ticket));
           assert.equal(r.requests.filter(x=>new URL(x.url).hostname==='ficbook.net').length,1);
-          await back.click();await r.page.waitForFunction(()=>document.querySelector('[data-online-site]')?.getAttribute('aria-busy')==='false');
+          await back.click();await r.page.waitForFunction(()=>document.querySelector('[data-library-back]')?.getAttribute('aria-busy')==='false');
           assert.equal(r.requests.filter(x=>new URL(x.url).hostname==='ficbook.net').length,1);assert.deepEqual(r.errors,[]);
-          r.network.online=false;await r.page.evaluate(()=>window.__sendNative({type:'network-state',online:false}));await site.waitFor();
-          assert.equal(await back.count(),0);assert.equal(await r.page.locator('.offline-network-status').count(),1);
+          r.network.online=false;await r.page.evaluate(()=>window.__sendNative({type:'network-state',online:false}));await back.waitFor();
+          assert.equal(await back.count(),1);assert.equal(await r.page.locator('.offline-network-status').count(),1);
         }finally{release();await r.context.close();}
         const restored=await setup(browser,{restoredSite:true});try {
+          const requests=restored.requests.length;
+          const prepared=await restored.preparedSite.evaluate(()=>{
+            document.getElementById('ficbook-home-cleanup').sheet.disabled=true;
+            const lateStyle=document.createElement('style');lateStyle.textContent='#m3-top-bar{position:static}';document.head.appendChild(lateStyle);
+            for(const name of ['global-banner-2','js-fb-ad-slot']){const banner=document.createElement('div');banner.className=name;banner.textContent='Рекламный баннер';document.body.appendChild(banner);}
+            document.body.appendChild(document.createElement('app-install-ads'));
+            const state=FicbookCore.homeState(true),style=document.getElementById('ficbook-home-cleanup');
+            return {state,enabled:!style.sheet.disabled,last:style===document.head.lastElementChild,ads:document.querySelectorAll('.global-banner-2,.js-fb-ad-slot,app-install-ads').length,position:getComputedStyle(document.getElementById('m3-top-bar')).position};
+          });
+          assert.deepEqual(prepared,{state:'ready',enabled:true,last:true,ads:0,position:'sticky'});
+          await restored.preparedSite.evaluate(()=>{const late=document.createElement('div');late.id='late-banner';document.body.appendChild(late);late.className='global-banner-2';});
+          await restored.preparedSite.waitForFunction(()=>!document.getElementById('late-banner'));
+          await restored.preparedSite.evaluate(()=>{const note=document.createElement('p');note.id='user-note';const link=document.createElement('a');link.href='https://play.google.com/store/apps/example';link.textContent='Обычная ссылка';note.appendChild(link);document.body.appendChild(note);document.body.classList.add('site-ready');});
+          await restored.preparedSite.evaluate(()=>new Promise(resolve=>setTimeout(resolve,50)));assert.equal(await restored.preparedSite.locator('#user-note').count(),1);
           await restored.page.getByRole('button',{name:'Назад',exact:true}).click();
           await restored.page.waitForFunction(()=>document.querySelector('[data-library-back]')?.getAttribute('aria-busy')==='false');
           assert.equal(restored.messages.filter(m=>m.action==='back-site').length,1);
-          assert.equal(restored.messages.filter(m=>m.action==='check-site'||m.action==='online').length,0);
-          assert.equal(restored.requests.filter(x=>new URL(x.url).hostname==='ficbook.net').length,0);assert.deepEqual(restored.errors,[]);
+          assert.equal(restored.messages.filter(m=>m.action==='check-site').length,0);
+          assert.equal(restored.messages.filter(m=>m.action==='online'&&m.data.ticket==='restore-ticket').length,1);
+          assert.equal(restored.requests.length,requests);assert.deepEqual(restored.errors,[]);
         }finally { await restored.context.close(); }
+        const reader=await setup(browser,{restoredSite:'https://ficbook.net/readfic/123/1'});try {
+          await reader.preparedSite.locator('#m3-fab').waitFor();await scrollToFraction(reader.preparedSite,.4);
+          const position=await reader.preparedSite.evaluate(()=>scrollY),url=reader.preparedSite.url();
+          const homes=reader.requests.filter(request=>new URL(request.url).hostname==='ficbook.net'&&new URL(request.url).pathname==='/').length;
+          await reader.page.getByRole('button',{name:'Назад',exact:true}).click();
+          await reader.page.waitForFunction(()=>document.querySelector('[data-library-back]')?.getAttribute('aria-busy')==='false');
+          assert.equal(reader.messages.filter(message=>message.action==='check-site').length,0);
+          assert.equal(reader.messages.filter(message=>message.action==='online'&&message.data.ticket==='restore-ticket').length,1);
+          assert.equal(reader.preparedSite.url(),url);assert.equal(await reader.preparedSite.locator('#m3-fab').count(),1);
+          assert(Math.abs(await reader.preparedSite.evaluate(()=>scrollY)-position)<2);
+          assert.equal(reader.requests.filter(request=>new URL(request.url).hostname==='ficbook.net'&&new URL(request.url).pathname==='/').length,homes);assert.deepEqual(reader.errors,[]);
+        }finally { await reader.context.close(); }
+      });
+      await t.test('network loss before committing a prepared return keeps the downloaded library available',async()=>{
+        let r,fail=true;r=await setup(browser,{beforeNative:async message=>{if(message.action==='online'&&fail){fail=false;r.network.online=false;}}});
+        try{
+          const initial=r.page.url();await r.page.getByRole('button',{name:'Назад',exact:true}).click();
+          await r.page.getByRole('alert').filter({hasText:'Нет подключения'}).waitFor();
+          assert.equal(r.page.url(),initial);assert.equal(await r.page.locator('.offline-work').count(),1);
+          assert.equal(await r.page.getByRole('button',{name:'Назад',exact:true}).isDisabled(),false);
+          r.network.online=true;await r.page.evaluate(()=>window.__sendNative({type:'network-state',online:true}));
+          await r.page.getByRole('button',{name:'Назад',exact:true}).click();
+          await r.page.waitForFunction(()=>document.querySelector('[data-library-back]')?.getAttribute('aria-busy')==='false');
+          assert.equal(await r.page.getByRole('alert').count(),0);assert.equal(r.messages.filter(message=>message.action==='online').length,2);
+          assert.deepEqual(r.errors,[]);
+        }finally{await r.context.close();}
       });
       for(const scenario of [{name:'site errors keep the downloaded library open',state:'error',status:503,body:homeBody().replace('<p>Home</p>','<h1>Сайт временно недоступен</h1>')},
         {name:'login landing stays usable when returning to the website',state:'ready',login:true},
@@ -702,7 +1021,7 @@ for(const [name,engine] of [['Firefox',firefox],['Chromium',chromium]]) {
             if(url.hostname==='ficbook.net'&&url.pathname==='/'){await route.fulfill({status:scenario.status,contentType:'text/html',body:documentHtml(scenario.body)});return true;}return false;
           }});try{
             const initial=r.page.url();await r.page.getByRole('button',{name:'Назад',exact:true}).click();
-            await r.page.waitForFunction(()=>document.querySelector('[data-online-site]')?.getAttribute('aria-busy')==='false');
+            await r.page.waitForFunction(()=>document.querySelector('[data-library-back]')?.getAttribute('aria-busy')==='false');
             assert.equal(r.page.url(),initial);assert.equal(await r.page.locator('.offline-work').count(),1);
             assert(r.messages.some(m=>m.type==='home-state-result'&&m.state===scenario.state),JSON.stringify({states:r.messages.filter(m=>m.type==='home-state-result'),errors:await r.page.locator('.offline-error').allTextContents()}));
             if(scenario.state==='error'){await r.page.getByRole('alert').filter({hasText:'Сайт временно недоступен'}).waitFor();assert.equal(r.messages.filter(m=>m.action==='online').length,0);}
@@ -718,7 +1037,7 @@ for(const [name,engine] of [['Firefox',firefox],['Chromium',chromium]]) {
           await r.page.getByRole('button',{name:'Продолжить чтение',exact:true}).click();await r.page.locator('#m3-fab').waitFor();const initial=r.page.url();
           release();await r.page.waitForTimeout(300);
           assert.equal(r.page.url(),initial);assert.equal(r.messages.filter(m=>m.action==='online').length,0);
-          assert.equal(await r.page.locator('#m3-bottom-nav,[data-online-site]').count(),0);assert.deepEqual(r.errors,[]);
+          assert.equal(await r.page.locator('#m3-bottom-nav,[data-library-back]').count(),0);assert.deepEqual(r.errors,[]);
         }finally{release();await r.context.close();}
       });
       await t.test('network restoration and a separately prepared home preserve the offline reader and its position',async()=>{
@@ -731,7 +1050,7 @@ for(const [name,engine] of [['Firefox',firefox],['Chromium',chromium]]) {
           const pct=await r.page.evaluate(()=>scrollY/(document.documentElement.scrollHeight-innerHeight));assert(Math.abs(pct-.4)<.035,pct);
           await background.close();await returnToLibrary(r.page);
           await r.page.getByRole('button',{name:'Назад',exact:true}).click();
-          await r.page.waitForFunction(()=>document.querySelector('[data-online-site]')?.getAttribute('aria-busy')==='false');
+          await r.page.waitForFunction(()=>document.querySelector('[data-library-back]')?.getAttribute('aria-busy')==='false');
           assert(r.messages.some(m=>m.action==='online'&&m.data.path==='/'&&m.data.ticket));assert.deepEqual(r.errors,[]);
         }finally{await r.context.close();}
       });

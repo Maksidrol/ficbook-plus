@@ -51,6 +51,10 @@ test('Back bridge validates sender and response and has a bounded fallback', () 
     for (const guard of ['sender.session !== session', '!sender.isTopLevel()', 'ENV_TYPE_CONTENT_SCRIPT', 'sender.webExtension.id != extension.id', 'UrlPolicy.isFicbook(sender.url)', 'port !== request.port', 'data.opt("handled") !is Boolean', 'request.id']) assert(bridge.includes(guard), guard);
     assert.match(bridge, /handler.postDelayed\(timeout, 350\)/);
     assert.match(bridge, /coerceAtMost\(8\)/);
+    const back=activity.slice(activity.indexOf('if (action == "back-site")'),activity.indexOf('if (action == "online")'));
+    assert(back.includes('checkSite(target,id,reply,true)')&&!back.includes('closeOffline'),'Returning from the library must wait for the existing state check');
+    assert(activity.includes('.put("restore",check.restoring)')&&activity.includes('ready.sourceUrl!=offlineUrl'),'Both return paths keep source and prepared-page validation');
+    assert(activity.includes('if (check.restoring && !available) { siteNeedsNetworkReload=true; readySite=null }'),'A failed restore must not reuse the same incomplete home');
 });
 test('prompts dismiss their UI and prevent duplicate confirmation; picker uses SAF', () => {
     const prompts = native('BrowserPrompts');
@@ -62,6 +66,8 @@ test('prompts dismiss their UI and prevent duplicate confirmation; picker uses S
     assert.match(prompts, /filePicker.unregister\(\)/);
     assert(prompts.includes('MaterialAlertDialogBuilder(context)'));
     assert(prompts.includes('ContextThemeWrapper(activity, R.style.Theme_Ficbook_Messages)'));
+    assert(prompts.includes('configuration.fontScale *= App.uiScale()'));
+    assert(prompts.includes('applyOverrideConfiguration(configuration)'));
     assert(!prompts.includes('android.app.AlertDialog') && !prompts.includes('AlertDialog.Builder(activity)'));
     assert(prompts.includes('prompt.confirm(ButtonPrompt.Type.POSITIVE)') && prompts.includes('prompt.confirm(ButtonPrompt.Type.NEGATIVE)'));
     assert(prompts.includes('prompt.confirm(input.text.toString())'));
@@ -142,4 +148,31 @@ test('staged update SQL preserves the old book on rollback and publishes the who
         assert(db.prepare('PRAGMA page_count').get().page_count<before);assert.equal(db.prepare('SELECT data FROM progress WHERE work=?').get(id).data,progress);
         assert.equal(db.prepare('SELECT html FROM chapter_chunks WHERE work=? AND part=?').get(id,'2').html,'new-2');
     } finally {db.close();}
+});
+
+test('background downloads belong to the application and validate their private worker before native requests',()=>{
+    const coordinator=native('BackgroundDownloads'),service=native('DownloadService'),app=native('App');
+    for(const guard of ['sender.webExtension.id!=value.id','sender.session!=null','ENV_TYPE_EXTENSION','download_worker.html','port!==source','message.optString("runId")!=state.optString("runId")','jobs>=16'])assert(coordinator.includes(guard),guard);
+    assert(coordinator.includes('"ficbook_downloads"')&&coordinator.includes('ContextCompat.startForegroundService'));
+    assert(coordinator.includes('val target=GeckoSession()')&&coordinator.includes('target.open(App.runtime); target.setActive(true); target.setFocused(false)'),'The application explicitly owns a live, unfocused worker session');
+    assert(coordinator.includes('sender.session!==workerSession')&&coordinator.includes('sender.url!=workerUrl')&&coordinator.includes('appendQueryParameter("native",UUID.randomUUID().toString())'),'Only the private worker document can connect');
+    assert(!JSON.parse(read('app/src/main/assets/ficbook_extension/manifest.json')).background,'A second implicit background page must not run alongside the owned session');
+    assert(coordinator.includes('val run=state.optString("runId")')&&coordinator.includes('check(port===source && state.optBoolean("busy") && state.optString("runId")==run)'),'Queued requests must still belong to the current run');
+    assert(coordinator.includes('state.optString("runId")==run) lease=token'),'An obsolete acquisition cannot replace the current lease');
+    const allowed=coordinator.slice(coordinator.indexOf('val allowed=setOf'),coordinator.indexOf('if (action !in allowed'));
+    assert(!allowed.includes('"download-page"'),'The worker uses the existing HTML fetch transport');
+    assert(JSON.parse(read('app/src/main/assets/ficbook_extension/manifest.json')).permissions.includes('https://ficbook.net/*'),'Only the site host is granted for background fetch');
+    assert(!allowed.includes('"settings"')&&!allowed.includes('"progress"'),'The worker cannot upload UI settings or reading progress');
+    assert(app.includes('downloads = BackgroundDownloads(this)'));
+    assert(activity.includes('payload.put("pendingDownload",App.downloads.isBusy(work) && sourceWork==work)'));
+    assert(native('OfflineStore').includes('!data.optBoolean("pendingDownload")'),'Only a validated pending download may create progress before its manifest');
+    const destroy=activity.slice(activity.indexOf('override fun onDestroy'));
+    assert(destroy.includes('App.downloads.forget(this)')&&!destroy.includes('App.downloads.pause'),'Activity destruction cannot cancel a shared download');
+    assert(service.includes('FOREGROUND_SERVICE_TYPE_DATA_SYNC')&&service.includes('START_NOT_STICKY'));
+    assert(service.includes('PowerManager.PARTIAL_WAKE_LOCK')&&service.includes('if (it.isHeld) it.release()'));
+    assert(service.includes('override fun onTimeout')&&service.includes('App.downloads.fail'));
+    assert(!activity.includes('requestDownloadNotifications')&&!read('app/src/main/AndroidManifest.xml').includes('POST_NOTIFICATIONS'),'Background downloads must not request notification permission');
+    assert(!service.includes('.setProgress(')&&!service.includes('.addAction(')&&!service.includes('.notify('),'Progress and pause belong to the in-app screens');
+    assert(service.includes('startForeground(')&&service.includes('STOP_FOREGROUND_REMOVE'),'The required service notification is removed when downloading stops');
+    assert(read('app/src/main/AndroidManifest.xml').includes('android:foregroundServiceType="dataSync"'));
 });

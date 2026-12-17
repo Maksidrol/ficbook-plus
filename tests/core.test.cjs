@@ -7,7 +7,7 @@ const dep = require('./dependencies.cjs');
 const { JSDOM } = dep('jsdom');
 const acorn = dep('acorn'), walk = dep('acorn-walk');
 const assets = path.resolve(__dirname, '../app/src/main/assets/ficbook_extension');
-function environment(browser) {
+function environment(browser, seed = {}) {
     const dom = new JSDOM('<!doctype html><p>Test</p>', { url: 'https://ficbook.net/readfic/123/1', runScripts: 'outside-only', pretendToBeVisual:true });
     const w = dom.window;
     const errors=[];
@@ -16,6 +16,7 @@ function environment(browser) {
     w.close=()=>{close();assert.equal(errors.length,0,errors.map(error=>error.message).join('; '));};
     Object.assign(w, { fetch, TextDecoder, TextEncoder, AbortController, DOMException });
     if (browser) w.browser = browser;
+    for (const [key,value] of Object.entries(seed)) w.localStorage.setItem(key,value);
     w.eval(fs.readFileSync(path.join(assets, 'vendor/purify.min.js'), 'utf8'));
     w.eval(fs.readFileSync(path.join(assets, 'ficbook_core.js'), 'utf8'));
     return { dom, w, core: w.FicbookCore };
@@ -360,6 +361,8 @@ test('native health and homepage checks validate IDs without consuming Back', ()
     visible=true;receive({type:'back',id:3});assert.equal(backs,1);assert.equal(messages[2].type,'back-result');
     w.history.replaceState(null,'','/');Object.defineProperty(w.document,'readyState',{value:'complete',configurable:true});
     w.document.body.innerHTML='<div class="top-bar"></div><div id="m3-top-bar"></div><nav id="m3-bottom-nav"></nav><main>Главная</main>';
+    assert.equal(core.homeState(),'loading','Navigation alone is not proof that styles and cleanup are ready');
+    w.FicbookHome={prepare:()=>true};
     receive({type:'home-state-request',id:4});assert.equal(messages[3].type,'home-state-result');assert.equal(messages[3].state,'ready');
     w.document.body.innerHTML='<h1>Проверка доступа</h1><form id="challenge-form"></form>';
     receive({type:'home-state-request',id:5});assert.equal(messages[4].state,'challenge');
@@ -442,13 +445,18 @@ test('HTTP deadline covers response body and cancellation, not only headers', as
     const server = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.write('<p>'); });
     const sockets = new Set(); server.on('connection', socket => { sockets.add(socket); socket.on('close', () => sockets.delete(socket)); });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const { dom, core } = environment();
+    const { dom, core, w } = environment();
     try {
         await assert.rejects(core.fetchHtml('http://127.0.0.1:' + server.address().port + '/', { timeoutMs: 100 }), error => ['TimeoutError', 'AbortError'].includes(error.name));
         const controller = new AbortController();
         const request = core.fetchHtml('http://127.0.0.1:' + server.address().port + '/', { signal: controller.signal });
         setTimeout(() => controller.abort(), 30);
         await assert.rejects(request, error => error.name === 'AbortError');
+        const options=[];w.fetch=async(url,value)=>{options.push(value);return new Response('<p>Saved text</p>',{headers:{'Content-Type':'text/html'}});};
+        await core.fetchHtml('https://ficbook.net/readfic/123');assert.equal(options.at(-1).credentials,'same-origin');
+        w.FicbookDownloadWorker=true;
+        await core.fetchHtml('https://ficbook.net/readfic/123',{allowRedirects:false,allowCache:false});assert.equal(options.at(-1).credentials,'include');assert.equal(options.at(-1).redirect,'error');assert.equal(options.at(-1).cache,'no-store');
+        await core.fetchHtml('https://other.test/page');assert.equal(options.at(-1).credentials,'same-origin','The worker must not include credentials on unrelated origins');
     } finally { dom.window.close(); sockets.forEach(socket => socket.destroy()); await new Promise(resolve => server.close(resolve)); }
 });
 test('download lifecycle preserves completeness, progress and ownership without a browser',async t=>{
@@ -462,6 +470,11 @@ test('download lifecycle preserves completeness, progress and ownership without 
     await scenario('resumes only missing staged chapters',{parts:['1','2','3'],saved:['1'],existing:true},e=>{
         assert.deepEqual(e.puts.map(p=>p.part),['2','3']);assert(!e.requests.some(url=>url.endsWith('/1')));assert.equal(e.state.status,'complete');
     },true);
+    await scenario('resuming a single-part work replaces saved root text with the already fetched current page',{single:true,saved:['root'],existing:true},e=>{
+        assert.deepEqual(e.puts.map(p=>p.part),['root']);
+        assert(e.puts[0].html.includes('Root text'));assert.equal(e.requests.length,1);
+        assert.equal(e.state.status,'complete');assert.equal(e.failures.length,0);
+    });
     await scenario('imports preserved progress when downloading a removed single-part work again',{single:true,progress:{updated:1000,values:{fic_last_active_123:'root',fic_pos_123_root:'0.65'}}},e=>{
         assert.equal(e.w.localStorage.getItem('fic_pos_123_root'),'0.65');assert.equal(e.state.progress.values.fic_pos_123_root,'0.65');assert.equal(e.messages.filter(m=>m.action==='progress').length,0);
     });
@@ -491,4 +504,93 @@ test('download lifecycle preserves completeness, progress and ownership without 
             assert.equal(e.state.status,'complete');assert.equal(e.messages.find(m=>m.action==='pending-download').data.work,'123');
         } finally {e.w.close();}
     });
+});
+
+// A shared preference uses the native revision, never a stale per-origin cache.
+test('general UI scale serializes rapid choices and rejects stale native state',async()=>{
+    let receive,disconnect;const pending=[];
+    const browser={runtime:{connectNative(){return {onMessage:{addListener(fn){receive=fn;}},onDisconnect:{addListener(fn){disconnect=fn;}},postMessage(message){if(message.type==='offline-request')pending.push(message);}};}}};
+    const {w,core}=environment(browser);
+    try {
+        receive({type:'native-capabilities',offline:true,uiScale:{value:1.2,revision:3}});
+        assert.equal(core.getUiScale(),1.2);
+        core.setUiScale(1.3);core.setUiScale(1.4);core.setUiScale(1.5);
+        assert.equal(pending.length,1);assert.equal(core.getUiScale(),1.5);
+        const reply=(message,value,revision)=>receive({type:'offline-result',id:message.id,ok:true,result:{value,revision}});
+        reply(pending[0],1.3,4);await Promise.resolve();await Promise.resolve();
+        assert.equal(pending.length,2);assert.equal(pending[1].data.value,1.5);assert.equal(core.getUiScale(),1.5);
+        reply(pending[1],1.5,5);await Promise.resolve();await Promise.resolve();
+        receive({type:'ui-scale',state:{value:.8,revision:2}});assert.equal(core.getUiScale(),1.5);
+        receive({type:'ui-scale',state:{value:2,revision:6}});assert.equal(core.getUiScale(),2);
+        assert.equal(w.localStorage.getItem('fb_text_zoom'),'2.00');
+        assert.equal(core.setUiScale(NaN),2);assert.equal(core.setUiScale(3),2);
+        disconnect();core.setUiScale(.75);assert.equal(core.getUiScale(),.75);
+    }finally{w.close();}
+    const migrated=environment(browser,{fb_text_zoom:'1.65'});
+    try {
+        pending.length=0;
+        receive({type:'native-capabilities',offline:true,uiScale:{value:null,revision:0}});
+        assert.equal(pending.length,1);assert.equal(pending[0].data.migrate,true);assert.equal(pending[0].data.value,1.65);
+        receive({type:'offline-result',id:pending[0].id,ok:true,result:{value:1.8,revision:2}});
+        await Promise.resolve();assert.equal(migrated.core.getUiScale(),1.8);
+    }finally{migrated.w.close();}
+    const fresh=environment(browser);
+    try {
+        pending.length=0;
+        receive({type:'native-capabilities',offline:true,uiScale:{value:null,revision:0}});
+        assert.equal(pending.length,0);assert.equal(fresh.w.localStorage.getItem('fb_text_zoom'),null);
+        receive({type:'native-capabilities',offline:true});fresh.core.setUiScale(1.25);
+        assert.equal(pending.length,0);assert.equal(fresh.core.getUiScale(),1.25);
+    }finally{fresh.w.close();}
+});
+
+test('continuation uses exact chapter completion and a verified work index without touching progress',()=>{
+    const {w,core}=environment();
+    try {
+        const chapters=[1,2,3].map(id=>({partId:String(id),title:'Глава '+id}));
+        core.rememberWork({ficId:'123',title:'Работа'});
+        w.localStorage.setItem('fic_last_active_123','1');w.localStorage.setItem('fic_pos_123_1','.996');
+        w.localStorage.setItem('fic_anchor_123_1','saved-anchor');core.recordReading({ficId:'123',partId:'1'});
+        core.rememberReadingIndex({ficId:'123',chapters,status:'finished',complete:true});
+        assert.equal(core.readReadingHistory()[0].state,'reading');
+        w.localStorage.setItem('fic_pos_123_1','1');
+        let item=core.readReadingHistory()[0];assert.equal(item.state,'next');assert.equal(item.pct,1);assert.equal(item.resumePct,0);assert.equal(item.resumeUrl,'https://ficbook.net/readfic/123/2');
+        w.localStorage.setItem('fic_pos_123_2','.4');assert.equal(core.readReadingHistory()[0].resumePct,.4);
+        core.hideReading('123');assert.equal(core.readReadingHistory()[0].hidden,true);
+        assert.equal(w.localStorage.getItem('fic_pos_123_1'),'1');assert.equal(w.localStorage.getItem('fic_anchor_123_1'),'saved-anchor');
+        core.restoreReading('123');assert.equal(core.readReadingHistory()[0].hidden,false);
+        core.hideReading('123');core.recordReading({ficId:'123',partId:'1',restored:true,updatedAt:1});assert.equal(core.readReadingHistory()[0].hidden,true);
+        core.recordReading({ficId:'123',partId:'1'});assert.equal(core.readReadingHistory()[0].hidden,false);
+        w.localStorage.setItem('fic_pos_123_3','1');w.localStorage.setItem('fic_last_active_123','3');core.recordReading({ficId:'123',partId:'3',chapters});
+        assert.equal(core.readReadingHistory()[0].state,'finished');
+        core.rememberReadingIndex({ficId:'123',chapters,status:'В процессе',complete:true});assert.equal(core.readReadingHistory()[0].state,'waiting');assert.equal(core.readReadingHistory()[0].resumeUrl,'https://ficbook.net/readfic/123');
+        core.rememberReadingIndex({ficId:'123',chapters:[...chapters,{partId:'4',title:'Новая глава'}],status:'ongoing',complete:true});
+        item=core.readReadingHistory()[0];assert.equal(item.state,'next');assert.equal(item.nextTitle,'Новая глава');
+        core.rememberWork({ficId:'123',title:'Новое название'});assert.equal(core.readReadingHistory()[0].state,'next');
+        core.rememberReadingIndex({ficId:'123',chapters,status:'finished',complete:false});assert.equal(core.readReadingHistory()[0].state,'reading');
+        assert.equal(core.hideReading('../bad'),false);
+        w.localStorage.setItem('fic_last_active_421','root');w.localStorage.setItem('fic_pos_421_root','.4');
+        for(let n=500;n<520;n++){const ficId=String(n);core.rememberWork({ficId,title:'Finished '+n});w.localStorage.setItem('fic_last_active_'+ficId,'root');w.localStorage.setItem('fic_pos_'+ficId+'_root','1');core.recordReading({ficId});core.rememberReadingIndex({ficId,chapters:[{partId:'root',title:'One part'}],status:'finished',complete:true});}
+        assert(core.readReadingHistory({continuationsOnly:true}).some(item=>item.ficId==='421'),'Completed recent works must not consume the continuation limit');
+        assert(!core.readReadingHistory({continuationsOnly:true}).some(item=>Number(item.ficId)>=500));
+        for(let n=500;n<520;n++)core.rememberReadingIndex({ficId:String(n),chapters:[{partId:'root',title:'One part'}],status:'ongoing',complete:true});
+        assert(core.readReadingHistory({continuationsOnly:true}).slice(0,2).some(item=>item.ficId==='421'),'Waiting works must follow active reading even beyond the old recent limit');
+    }finally{w.close();}
+});
+test('work index distinguishes complete single-part works from incomplete lists and chapter pages',()=>{
+    const {w,core}=environment();
+    try {
+        const doc=html=>new w.DOMParser().parseFromString(html,'text/html');
+        const hat='<section class="fanfic-hat"><div class="mb-10">Размер: 8 страниц, 3 части</div></section>';
+        const list='<ul class="list-of-fanfic-parts">'+[1,2,3].map(n=>'<li class="part"><a class="part-link" href="/readfic/123/'+n+'#part_content"><h3>Глава '+n+'</h3></a></li>').join('')+'</ul>';
+        const badge='<section class="fanfic-badges"><div class="ds-label ds-label-status-finished">Завершён</div></section>';
+        const full=core.readingIndex(doc(badge+hat+list),'123','https://ficbook.net/readfic/123');
+        assert.equal(full.complete,true);assert.equal(full.status,'finished');assert.equal(full.chapters.length,3);
+        const partial=core.readingIndex(doc(hat+list.replace('href="/readfic/123/2#part_content"','href="/readfic/other/2"')),'123','https://ficbook.net/readfic/123');
+        assert.equal(partial.complete,false);assert.equal(partial.canAdvance,false);
+        assert.equal(core.readingIndex(doc(list),'123','https://ficbook.net/readfic/123/1').complete,false);
+        const single=core.readingIndex(doc(badge+hat.replace('3 части','1 часть')+'<div id="content" class="js-part-text">Text</div>'),'123','https://ficbook.net/readfic/123');
+        assert.equal(single.complete,true);assert.equal(single.chapters[0].partId,'root');
+        assert.equal(core.readingIndex(doc('<div id="content" class="js-part-text">Text</div>'),'123','https://ficbook.net/readfic/123').complete,false);
+    }finally{w.close();}
 });

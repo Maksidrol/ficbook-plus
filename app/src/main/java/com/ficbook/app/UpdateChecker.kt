@@ -218,7 +218,7 @@ object UpdateChecker {
         card.addView(TextView(context).apply {
             text = "Доступно обновление"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f * App.uiScale())
             setTypeface(null, android.graphics.Typeface.BOLD)
         })
 
@@ -227,7 +227,7 @@ object UpdateChecker {
         card.addView(TextView(context).apply {
             text = "Версия $version"
             setTextColor(Color.parseColor(COLOR_PRIMARY))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * App.uiScale())
         })
 
         if (notes.isNotBlank()) {
@@ -235,7 +235,7 @@ object UpdateChecker {
             card.addView(TextView(context).apply {
                 text = notes.take(MAX_RELEASE_NOTES_CHARS)
                 setTextColor(Color.parseColor(COLOR_ON_SURFACE_VAR))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * App.uiScale())
                 setLineSpacing(0f, 1.4f)
             })
         }
@@ -251,7 +251,7 @@ object UpdateChecker {
         val progressLabel = TextView(context).apply {
             text = "Загрузка..."
             setTextColor(Color.parseColor(COLOR_ON_SURFACE_VAR))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * App.uiScale())
             gravity = Gravity.CENTER
         }
 
@@ -292,7 +292,7 @@ object UpdateChecker {
         val btnUpdate = TextView(context).apply {
             text = "Обновить"
             setTextColor(Color.parseColor(COLOR_ON_PRIMARY))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f * App.uiScale())
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(dp(16), dp(12), dp(16), dp(12))
@@ -312,7 +312,7 @@ object UpdateChecker {
         fun makeSecondaryBtn(label: String) = TextView(context).apply {
             text = label
             setTextColor(Color.parseColor(COLOR_ON_SURFACE_VAR))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * App.uiScale())
             setTypeface(null, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(8), dp(8), dp(8))

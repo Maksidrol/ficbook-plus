@@ -128,7 +128,14 @@ internal class OfflineStore(context: Context, name: String = "offline_library.db
         val chapters = result.getJSONArray("chapters")
         var count = 0
         for (i in 0 until chapters.length()) { val item = chapters.getJSONObject(i); val exists = saved.containsKey(item.getString("id")); item.put("saved", exists); if (exists) count++ }
-        return result.put("saved", count).put("bytes", saved.values.sum()).put("progress", progress(id))
+        val record=progress(id)
+        val values=record.getJSONObject("values"); val lastKey="fic_last_active_"+id
+        val last=if (values.isNull(lastKey)) "" else values.optString(lastKey)
+        val target=last.ifEmpty { if (chapters.length()>0) chapters.getJSONObject(0).getString("id") else "" }
+        val resume=(0 until chapters.length()).map { chapters.getJSONObject(it) }.firstOrNull { it.getString("id")==target }
+        return result.put("saved", count).put("bytes", saved.values.sum()).put("progress",record)
+            .put("resumePart",target).put("resumeAvailable",resume?.optBoolean("saved")==true)
+            .put("hasResume",last.isNotEmpty()).put("resumeMissing",last.isNotEmpty() && resume==null)
     }
     private fun token(db: SQLiteDatabase, id: String, supplied: String) {
         val valid = db.rawQuery("SELECT token,status FROM works WHERE id=?", arrayOf(id)).use { it.moveToFirst() && it.getString(0) == supplied && it.getString(1) == "downloading" }
@@ -182,17 +189,34 @@ internal class OfflineStore(context: Context, name: String = "offline_library.db
         if (action == "list") {
             val result = JSONArray()
             val offset = data.optInt("offset", 0).coerceAtLeast(0)
-            readableDatabase.rawQuery("SELECT w.id FROM works w LEFT JOIN progress p ON p.work=w.id ORDER BY COALESCE(p.updated,w.modified) DESC,w.modified DESC,w.id ASC LIMIT 40 OFFSET ?", arrayOf(offset.toString())).use { c -> while (c.moveToNext()) {
-                val info = describe(c.getString(0)); val chapters = info.getJSONArray("chapters"); val record = info.getJSONObject("progress")
-                val last = record.getJSONObject("values").optString("fic_last_active_" + info.getString("id"))
-                var first = ""; var resume = ""
-                for (i in 0 until chapters.length()) { val item = chapters.getJSONObject(i); if (item.getBoolean("saved")) { if (first.isEmpty()) first = item.getString("id"); if (item.getString("id") == last) resume = last } }
-                info.put("chapterCount", chapters.length()).put("resumePart", resume.ifEmpty { first }).put("hasResume", resume.isNotEmpty())
+            require(!data.has("query") || data.opt("query") is String) { "Неверный поисковый запрос" }
+            val text=data.optString("query"); require(text.length<=200) { "Слишком длинный поисковый запрос" }
+            val query=OfflinePolicy.librarySearchText(text)
+            val libraryTotal=readableDatabase.rawQuery("SELECT COUNT(*) FROM works",null).use { it.moveToFirst(); it.getInt(0) }
+            val ids=mutableListOf<String>()
+            val total: Int
+            if (query.isEmpty()) {
+                readableDatabase.rawQuery("SELECT w.id FROM works w LEFT JOIN progress p ON p.work=w.id ORDER BY COALESCE(p.updated,w.modified) DESC,w.modified DESC,w.id ASC LIMIT 40 OFFSET ?", arrayOf(offset.toString())).use { c -> while (c.moveToNext()) ids.add(c.getString(0)) }
+                total=libraryTotal
+            } else {
+                var matches=0
+                // SQLite LIKE folds only ASCII on older Android versions. Scan metadata
+                // with Unicode matching before pagination; do not read chapter bodies.
+                readableDatabase.rawQuery("SELECT w.id,w.meta FROM works w LEFT JOIN progress p ON p.work=w.id ORDER BY COALESCE(p.updated,w.modified) DESC,w.modified DESC,w.id ASC",null).use { c -> while (c.moveToNext()) {
+                    val meta=JSONObject(c.getString(1))
+                    if (!OfflinePolicy.librarySearchMatches(meta.optString("title"),meta.optString("author"),query)) continue
+                    if (matches>=offset && ids.size<40) ids.add(c.getString(0))
+                    matches++
+                } }
+                total=matches
+            }
+            for (id in ids) {
+                val info = describe(id); val chapters = info.getJSONArray("chapters"); val record = info.getJSONObject("progress")
+                info.put("chapterCount", chapters.length())
                 info.remove("chapters"); info.remove("card"); info.put("progress", JSONObject().put("updated", record.getLong("updated")))
                 result.put(info)
-            } }
-            val total = readableDatabase.rawQuery("SELECT COUNT(*) FROM works", null).use { it.moveToFirst(); it.getInt(0) }
-            return JSONObject().put("works", result).put("total", total).put("offset", offset)
+            }
+            return JSONObject().put("works", result).put("total", total).put("libraryTotal",libraryTotal).put("offset", offset).put("query",query)
         }
         val id = data.optString("work")
         require(OfflinePolicy.id(id)) { "Неверный идентификатор работы" }
@@ -235,21 +259,26 @@ internal class OfflineStore(context: Context, name: String = "offline_library.db
                 val token = data.optString("token").ifEmpty { UUID.randomUUID().toString() }; require(Regex("[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}").matches(token))
                 if (ownsToken(id,token)) return@transaction describe(id,true).put("token",token)
                 val previous=update(id); val published=work(id)
+                val incoming=(0 until clean.length()).associate { val c=clean.getJSONObject(it); c.getString("id") to c }
+                fun pruneChanged(old: JSONArray, table: String, chunks: String) {
+                    for (i in 0 until old.length()) {
+                        val c=old.getJSONObject(i); val part=c.getString("id"); val next=incoming[part]
+                        if (next==null || c.optString("title")!=next.optString("title") || c.optString("revision")!=next.optString("revision")) {
+                            db.execSQL("DELETE FROM $table WHERE work=? AND part=?",arrayOf(id,part))
+                            db.execSQL("DELETE FROM $chunks WHERE work=? AND part=?",arrayOf(id,part))
+                        }
+                    }
+                }
                 if (previous!=null || (published!=null && (data.optBoolean("update") || published.optString("status")=="complete"))) {
                     val generation=previous?.getString("generation") ?: UUID.randomUUID().toString()
                     if (previous!=null) {
-                        val old=previous.getJSONObject("meta").getJSONArray("chapters")
-                        val incoming=(0 until clean.length()).associate { val c=clean.getJSONObject(it); c.getString("id") to c }
-                        for (i in 0 until old.length()) { val c=old.getJSONObject(i); val part=c.getString("id"); val next=incoming[part]
-                            if (next==null || c.optString("title")!=next.optString("title") || c.optString("revision")!=next.optString("revision")) {
-                                db.execSQL("DELETE FROM update_chapters WHERE work=? AND part=?",arrayOf(id,part)); db.execSQL("DELETE FROM update_chunks WHERE work=? AND part=?",arrayOf(id,part))
-                            }
-                        }
+                        pruneChanged(previous.getJSONObject("meta").getJSONArray("chapters"),"update_chapters","update_chunks")
                     }
                     meta.put("update",true)
                     db.execSQL("INSERT OR REPLACE INTO updates(work,meta,generation,complete_copy) VALUES(?,?,?,?)",arrayOf<Any>(id,meta.toString(),generation,if (previous?.optBoolean("completeCopy")==true || published?.optString("status")=="complete") 1 else 0))
                     db.execSQL("UPDATE works SET token=?,status='downloading',error='',modified=? WHERE id=?",arrayOf<Any>(token,System.currentTimeMillis(),id))
                 } else {
+                    if (published!=null) pruneChanged(published.getJSONArray("chapters"),"chapters","chapter_chunks")
                     meta.put("update",false)
                     db.execSQL("INSERT OR REPLACE INTO works(id,meta,token,status,error,modified) VALUES(?,?,?,'downloading','',?)", arrayOf<Any>(id, meta.toString(), token, System.currentTimeMillis()))
                 }
@@ -308,7 +337,7 @@ internal class OfflineStore(context: Context, name: String = "offline_library.db
             }.also { reclaimSpace() }
             "progress" -> transaction { db ->
                 // Download removal intentionally preserves reading progress.
-                if (work(id) == null && !hasProgress(id)) return@transaction JSONObject()
+                if (work(id) == null && !hasProgress(id) && !data.optBoolean("pendingDownload")) return@transaction JSONObject()
                 val incoming = data.getJSONObject("values"); require(incoming.toString().length <= 256000)
                 val updated = data.getLong("updated"); require(updated in 0..System.currentTimeMillis() + 60000)
                 val current = progress(id)

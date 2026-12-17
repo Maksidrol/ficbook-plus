@@ -3,6 +3,11 @@ package com.ficbook.app
 import java.net.URI
 
 internal object OfflinePolicy {
+    private val searchSpaces = Regex("[\\s\u00a0\u202f]+")
+    fun librarySearchText(value: String): String = java.text.Normalizer.normalize(value,java.text.Normalizer.Form.NFKC)
+        .lowercase(java.util.Locale.ROOT).replace('ё','е').replace(searchSpaces," ").trim()
+    fun librarySearchMatches(title: String, author: String, query: String): Boolean =
+        librarySearchText(title).contains(query) || librarySearchText(author).contains(query)
     fun retryAfterDelay(value: String, now: Long): Long? {
         val text = value.trim().take(256)
         if (text.isEmpty()) return null
@@ -102,7 +107,8 @@ internal class DownloadRequestGate(
         if (navigationWork==id) next=add(now,INTERVAL)
         navigationWork=null
         lease=java.util.UUID.randomUUID().toString(); work=id; expires=add(now,LEASE_TIMEOUT)
-        next=maxOf(next,add(now,INTERVAL)); persist(); return lease
+        // Reserve only actual requests. Acquiring an idle batch is not HTTP traffic.
+        persist(); return lease
     }
     @Synchronized fun permit(id: String, token: String, image: Boolean): Permit {
         val now=clock(); check(lease==token && work==id && expires>now) { "Загрузка остановлена" }

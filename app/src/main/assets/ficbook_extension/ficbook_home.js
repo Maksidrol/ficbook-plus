@@ -74,6 +74,15 @@
         .m3-disclosure-toggle[aria-expanded="true"] > svg { transform:rotate(180deg); }
         [data-m3-disclosure][data-m3-collapsed="true"] { display:none !important; }
         [data-m3-disclosure="filters"] :is(input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]), select, textarea) { border-radius:12px !important; }
+        /* Recognized compact sections share the content column instead of reserving a desktop sidebar. */
+        .page-with-sidebar:has(> [data-m3-disclosure]),
+        .page-with-sidebar:has(> :first-child [data-m3-disclosure]) { grid-template-columns:minmax(0,1fr) !important; }
+        @media (min-width:768px) {
+            .page-with-sidebar:has(> [data-m3-disclosure="filters"]),
+            .page-with-sidebar:has(> :first-child [data-m3-disclosure="filters"]) { grid-template-columns:var(--sidebar-width,275px) minmax(0,1fr) !important; }
+            .page-with-sidebar > .m3-disclosure-toggle:has(+ [data-m3-disclosure="filters"]),
+            .page-with-sidebar > :first-child .m3-disclosure-toggle:has(+ [data-m3-disclosure="filters"]) { display:none !important; }
+        }
         /* Острые элементы с хардкодом радиуса */
         .tag, .pairing-link { border-radius: 8px !important; }
         .fanfic-hat-body { border-radius: 16px !important; }
@@ -282,7 +291,7 @@
         #m3-search-row .count-badge:not(.notifications-dropdown-content *),
         #m3-notifications-slot .notifications-badge:not(.notifications-dropdown-content *) {
             position:absolute !important;top:5px !important;right:9px !important;left:auto !important;margin:0 !important;transform:none!important;
-            min-width:14px;height:14px;box-sizing:border-box;padding:0 3px;font:9px/14px system-ui,sans-serif !important;text-align:center;align-items:center;justify-content:center;
+            min-width:14px;height:calc(14px * var(--m3-font-scale,1));box-sizing:border-box;padding:0 3px;font:calc(9px * var(--m3-font-scale,1))/calc(14px * var(--m3-font-scale,1)) system-ui,sans-serif !important;text-align:center;align-items:center;justify-content:center;
             background: var(--md-primary) !important;
             color: var(--md-surface-nav) !important;
             border-radius: 9999px !important;
@@ -296,9 +305,19 @@
         }
         #m3-notifications-slot .top-bar-badge>.important-badge:not(.notifications-dropdown-content *) {display:none!important;}
         #m3-search-row .top-bar-badge .count-plus{font:inherit!important;}
-        /* Скрываем выпадающую панель поиска — она встроена в .site-search */
+        /* Native search keeps its controls and Vue state, but its popup has viewport bounds at every breakpoint. */
         #m3-search-row .site-search-panel { display: none !important; }
-        #m3-search-row .site-search.is-open .site-search-panel { display: flex !important; }
+        #m3-search-row .site-search.is-open .site-search-panel {
+            display:flex !important;flex-direction:column !important;position:fixed !important;
+            top:48px !important;right:8px !important;left:8px !important;bottom:auto !important;
+            width:auto !important;min-width:0 !important;max-width:600px !important;
+            margin:0 0 0 auto !important;padding:12px !important;box-sizing:border-box !important;transform:none !important;
+            max-height:calc(100vh - 112px);max-height:calc(100dvh - 112px);overflow:auto;overscroll-behavior:contain;
+            background:var(--md-surface-container) !important;border:1px solid var(--md-outline-variant) !important;
+            border-radius:12px !important;box-shadow:0 8px 24px rgba(0,0,0,0.6) !important;z-index:500 !important;
+        }
+        #m3-search-row .site-search-input-row { width:100%;min-width:0;min-height:44px;flex-shrink:0;box-sizing:border-box; }
+        #m3-search-row .site-search-input { width:0;min-width:0;flex:1 1 0%; }
         /* Placeholder кнопки поиска — держит место пока Vue не смонтировал .site-search */
         #m3-search-placeholder {
             width: 44px; height: 44px;
@@ -323,10 +342,10 @@
         #m3-search-row .m3-nav-placeholder,#m3-search-row .m3-nav-placeholder *{pointer-events:none!important;}
         #m3-search-row .m3-nav-slot:has([data-m3-icon-pressed])>.m3-nav-placeholder svg{fill:var(--md-primary)!important;color:var(--md-primary)!important;}
         #m3-search-row .m3-nav-placeholder[hidden]{display:none!important;}
-        #m3-search-row .m3-nav-slot>:is(.site-search,.d-contents,.notifications-dropdown){width:44px;height:44px;min-width:0;flex-shrink:0;box-sizing:border-box;position:relative;background:transparent!important;}
+        #m3-search-row .m3-nav-slot>:is(.site-search,.d-contents,.notifications-dropdown,a.btn-top-bar){width:44px;height:44px;min-width:0;flex-shrink:0;box-sizing:border-box;position:relative;background:transparent!important;}
         /* Permanent app glyphs stay visible; native glyphs retain their DOM,
            layout and event targets. Popup icons and counters remain native. */
-        #m3-search-row .m3-nav-slot>:is(.site-search,.d-contents) :is(svg,i,img):not(:is(.site-search-panel,.search-dropdown,.dropdown-menu,.notifications-dropdown-content,.top-bar-badge,.count-badge,.notifications-badge,.badge,[role="menu"],[role="listbox"],[role="dialog"]) *){opacity:0!important;}
+        #m3-search-row .m3-nav-slot>:is(.site-search,.d-contents,.notifications-dropdown,a.btn-top-bar) :is(svg,i,img):not(:is(.site-search-panel,.search-dropdown,.dropdown-menu,.notifications-dropdown-content,.top-bar-badge,.count-badge,.notifications-badge,.badge,[role="menu"],[role="listbox"],[role="dialog"]) *){opacity:0!important;}
         #m3-search-row :is(.v-dropdown-menu-toggle,.site-search-toggle,.btn-top-bar):not(.notifications-dropdown-content *){width:44px;height:44px;min-width:44px;box-sizing:border-box;flex-shrink:0;}
         #m3-search-row .v-dropdown-menu-toggle:not(button,a):not(.notifications-dropdown-content *){padding:0!important;}
         #m3-search-row :is(button,a):is(.v-dropdown-menu-toggle,.site-search-toggle,.btn-top-bar):not(.notifications-dropdown-content *){overflow:clip;white-space:nowrap;}
@@ -1027,10 +1046,9 @@
 
         /* ── Страница профиля ── */
         .profile-header {
-            background: #141414 !important;
+            background-color: #141414 !important;
         }
         .profile-cover {
-            background: #141414 !important;
             background-color: #141414 !important;
         }
         /* Активный таб в боковой навигации профиля */
@@ -1423,11 +1441,12 @@
             #m3-home-resume { padding:12px; min-width:0; max-width:100%; box-sizing:border-box; }
             .m3-home-heading { font-size:18px; margin:0 0 10px; color:var(--md-on-surface); }
             .m3-resume-rail,section.home-promo [data-m3-rail="true"],section.home-promo:not(.swiper, .swiper-container, .fanfic-promo-carousel) > .fanfic-promo-grid:not(.swiper, .swiper-container, .swiper-wrapper):has(> a.fanfic-promo-item) { display:flex !important; flex-wrap:nowrap !important; gap:12px !important; overflow-x:auto !important; scroll-snap-type:x proximity; padding-bottom:8px; max-width:100%; }
-            .m3-resume-card { flex:0 0 min(310px,85vw); display:flex; gap:12px; padding:12px; border-radius:12px; background:var(--md-surface-container); color:var(--md-on-surface); text-decoration:none; scroll-snap-align:start; box-sizing:border-box; }
+            .m3-resume-card { flex:0 0 min(310px,85vw); display:flex; align-items:flex-start; gap:12px; padding:12px; border-radius:12px; background:var(--md-surface-container); color:var(--md-on-surface); text-decoration:none; scroll-snap-align:start; box-sizing:border-box; }
             .m3-resume-cover { flex:0 0 56px; height:80px; border-radius:6px; overflow:hidden; }
             .m3-resume-cover img { width:100%; height:100%; object-fit:cover; }
-            .m3-resume-text { display:flex; flex-direction:column; justify-content:center; gap:6px; min-width:0; overflow-wrap:anywhere; }
-            .m3-resume-text small { color:var(--md-primary); }
+            .m3-resume-text { flex:1; align-self:stretch; display:flex; flex-direction:column; justify-content:flex-start; gap:6px; min-width:0; overflow-wrap:anywhere; }
+            .m3-resume-text > strong,.m3-resume-text > span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-clamp:2; line-height:1.4; max-height:2.8em; overflow:hidden; flex-shrink:0; }
+            .m3-resume-text small { margin-top:auto; white-space:nowrap; flex-shrink:0; color:var(--md-primary); }
             /* Only resize the native cards. Their cover, gradient, labels and text
                keep the site's positioning and stacking instead of a second layout. */
             section.home-promo [data-m3-rail="true"],section.home-promo:not(.swiper, .swiper-container, .fanfic-promo-carousel) > .fanfic-promo-grid:not(.swiper, .swiper-container, .swiper-wrapper):has(> a.fanfic-promo-item) { align-items:flex-start; }
@@ -1435,15 +1454,12 @@
             section.home-promo [data-m3-rail="true"] > a > .ds-label,section.home-promo:not(.swiper, .swiper-container, .fanfic-promo-carousel) > .fanfic-promo-grid:not(.swiper, .swiper-container, .swiper-wrapper) > a.fanfic-promo-item > .ds-label { padding:3px !important; }
 
     `;
+    style.textContent += '.m3-zoom-row{flex-wrap:wrap;gap:12px}.m3-zoom-btn{width:max(36px,24px * var(--m3-font-scale,1));height:max(36px,24px * var(--m3-font-scale,1));flex-shrink:0}.m3-toggle-label,.m3-nav-row-text{min-width:0;overflow-wrap:anywhere}#m3-bottom-nav{height:calc(max(48px,26px + 14px * var(--m3-font-scale,1)) + env(safe-area-inset-bottom,0px))}body{padding-bottom:calc(max(48px,26px + 14px * var(--m3-font-scale,1)) + env(safe-area-inset-bottom,0px))!important}.site-search-input-row{height:auto!important}';
+    style.textContent += '.m3-resume-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;margin-bottom:10px}.m3-resume-header .m3-home-heading{margin:0}.m3-resume-control{font:500 14px/1.4 system-ui,sans-serif;min-height:44px;padding:8px 12px;border:0;border-radius:12px;color:var(--md-primary);background:transparent;cursor:pointer}.m3-resume-entry{position:relative;display:flex;flex:0 0 min(310px,85vw);min-width:0}.m3-resume-entry .m3-resume-card{flex:1;min-width:0;box-sizing:border-box}.m3-resume-text>strong{margin-right:32px;padding-right:0}.m3-resume-text small{white-space:normal;line-height:1.4}.m3-resume-dismiss{position:absolute;right:0;top:0;width:44px;height:44px;display:flex;align-items:center;justify-content:center;border:0;border-radius:50%;padding:0;background:transparent;color:var(--md-on-surface-variant);cursor:pointer;-webkit-tap-highlight-color:transparent}.m3-resume-dismiss svg{width:20px;height:20px;fill:currentColor}.m3-resume-dismiss[data-m3-icon-pressed]{color:var(--md-primary)}.m3-resume-control:focus-visible,.m3-resume-dismiss:focus-visible{outline:2px solid var(--md-primary);outline-offset:-2px}.m3-resume-feedback{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px;color:var(--md-on-surface-variant)}#m3-home-resume [hidden]{display:none!important}';
     (document.head || document.documentElement).appendChild(style);
 
     // Применяем сохранённый масштаб текста
-    try {
-        const savedScale = parseFloat(localStorage.getItem('fb_text_zoom'));
-        if (!isNaN(savedScale) && savedScale >= 0.5 && savedScale <= 2.0) {
-            document.documentElement.style.setProperty('--m3-font-scale', String(savedScale));
-        }
-    } catch (_) {}
+    document.documentElement.style.setProperty('--m3-font-scale', String(globalThis.FicbookCore.getUiScale()));
 
     // Keep the opaque dark document canvas while its app navigation mounts.
     const antiFoucStyle = document.createElement('style');
@@ -1452,12 +1468,15 @@
     (document.head || document.documentElement).appendChild(antiFoucStyle);
 
     let antiFoucRemoved = false, revealScheduled = false;
+    function finishReveal() {
+        ensureHomeStyle(); antiFoucRemoved = true; antiFoucStyle.remove();
+    }
     function revealPage() {
         if (antiFoucRemoved || revealScheduled) return;
         revealScheduled = true;
         const finish = () => {
             if (antiFoucRemoved) return;
-            ensureHomeStyle(); antiFoucRemoved = true; antiFoucStyle.remove(); clearTimeout(deadline);
+            finishReveal(); clearTimeout(deadline);
         };
         const deadline = setTimeout(finish,250);
         requestAnimationFrame(() => requestAnimationFrame(finish));
@@ -1476,6 +1495,7 @@
         const parent = document.head || document.documentElement;
         if (!antiFoucRemoved && antiFoucStyle.parentNode !== parent) parent.appendChild(antiFoucStyle);
         if (style.parentNode !== parent || style !== parent.lastElementChild) parent.appendChild(style);
+        if (style.sheet) style.sheet.disabled=false;
         // A replaced head must remain observed too; the root observer detects that replacement.
         styleReorderObserver.observe(parent, { childList: true });
     }
@@ -1556,27 +1576,52 @@
     function applyAllBlocks() { BLOCKS.forEach(applyBlock); }
 
     // ─── Реклама (всегда удаляется, не настраивается) ────────────────────────────
+    const INSTALL_DIALOG_ROOTS = 'dialog,[role="dialog"]';
+    const ANDROID_APP_LINK = 'a[href*="play.google.com/"][href*="id=com.breakpoint.ficbook"]';
+    const IOS_APP_LINK = 'a[href*="apps.apple.com/"][href*="id6739503607"]';
+    const INSTALL_BANNER_SEL = '.android-smart-banner,.ios-smart-banner,' +
+        '[class*="smart-banner"]:has(' + ANDROID_APP_LINK + '),' +
+        '[class*="smart-banner"]:has(' + IOS_APP_LINK + ')';
+    const INSTALL_STORE_LINKS = 'a[href*="play.google.com/"],a[href*="apps.apple.com/"],a[href="/app-download"],a[href^="/app-download?"]';
+    const INSTALL_DIALOG_SEL = ['dialog','[role="dialog"]'].map(root => root + ':has(' + ANDROID_APP_LINK + '):has(' + IOS_APP_LINK + ')').join(',');
+    function isInstallDialog(node) {
+        if (!node.matches(INSTALL_DIALOG_ROOTS)) return false;
+        if (node.querySelector(ANDROID_APP_LINK) && node.querySelector(IOS_APP_LINK)) return true;
+        const heading = [...node.querySelectorAll('header,h1,h2,h3,[role="heading"]')].map(el=>el.textContent.replace(/\s+/g,' ').trim()).join(' ');
+        return Boolean(node.querySelector(INSTALL_STORE_LINKS)) && /(?:установ|скача|попроб|мобильн).{0,70}приложен.{0,30}фикбук/i.test(heading);
+    }
+    function removeAdNode(node) {
+        if (!node.isConnected) return;
+        if (isInstallDialog(node)) {
+            // Let the site's close handler reset its modal state. Native close also
+            // releases the HTML dialog top layer if Vue has not mounted yet.
+            try { node.querySelector('button.dialog-close,button[aria-label="Закрыть" i],button[aria-label="Close" i]')?.click(); } catch (_) {}
+            try { if (node.open && typeof node.close==='function') node.close(); } catch (_) {}
+        }
+        node.remove();
+    }
     const AD_RULES = [
         {
             selectors: [
                 '.js-fb-ad-slot', '.fb-ad-slot',
                 '[class*="tds-sticky_container"]',
                 '#sticky_container_BOTTOM', '[id*="ad_container"]',
-                '.global-banner-2',
+                '.global-banner-2', 'app-install-ads', INSTALL_BANNER_SEL, INSTALL_DIALOG_SEL,
             ],
         },
         {
             selectors: ['.page-footer-apps'],
-            contentCheck: el => !!el.querySelector(
+            contentCheck: el => !el.closest(INSTALL_DIALOG_ROOTS) && !!el.querySelector(
                 'a[href*="play.google.com"], a[href*="apps.apple.com"], a[href*="app-store"], a[href*="google-play"]'
             ),
         },
     ];
 
     function removeAds() {
+        document.querySelectorAll(INSTALL_DIALOG_ROOTS).forEach(node=>{if(isInstallDialog(node))removeAdNode(node);});
         AD_RULES.forEach(rule => {
             rule.selectors.forEach(sel => {
-                try { document.querySelectorAll(sel).forEach(el => el.remove()); } catch (_) {}
+                try { document.querySelectorAll(sel).forEach(removeAdNode); } catch (_) {}
             });
             if (rule.contentCheck) {
                 document.querySelectorAll('section').forEach(el => {
@@ -1589,14 +1634,19 @@
     }
 
     const ALL_AD_SEL = AD_RULES.flatMap(r => r.selectors).join(',');
+    // Known ad containers stay hidden even before Vue's mutation is processed.
+    style.textContent += ALL_AD_SEL + '{display:none!important}';
+    style.textContent += INSTALL_DIALOG_SEL + '{visibility:hidden!important;pointer-events:none!important}' +
+        'dialog:has(' + ANDROID_APP_LINK + '):has(' + IOS_APP_LINK + ')::backdrop{background:transparent!important;pointer-events:none!important}';
 
     function matchesAd(el) {
         if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+        if (isInstallDialog(el)) return true;
         for (const rule of AD_RULES) {
             for (const sel of rule.selectors) {
                 try { if (el.matches(sel)) return true; } catch (_) {}
             }
-            if (rule.contentCheck && rule.contentCheck(el)) return true;
+            if (rule.contentCheck && el.matches('section') && rule.contentCheck(el)) return true;
         }
         return false;
     }
@@ -1690,7 +1740,10 @@
     }
 
     const adObserver = new MutationObserver(mutations => {
-        for (const { addedNodes } of mutations) {
+        for (const { addedNodes, type, target } of mutations) {
+            const owner = (target.nodeType===Node.ELEMENT_NODE ? target : target.parentElement)?.closest(INSTALL_DIALOG_ROOTS + ',' + INSTALL_BANNER_SEL);
+            if (owner && matchesAd(owner)) { removeAdNode(owner); continue; }
+            if (type==='attributes' && matchesAd(target)) { removeAdNode(target); continue; }
             for (const node of addedNodes) {
                 if (node.nodeType !== Node.ELEMENT_NODE) continue;
                 if (node.id === 'm3-top-bar' || node.id === 'm3-bottom-nav' || node.id === 'm3-profile-scrim' || node.id === 'm3-profile-sheet') continue;
@@ -1700,9 +1753,10 @@
                 optimizeImages(node);
                 optimizeScrollContainers(node);
                 if (matchesAd(node)) {
-                    node.remove();
+                    removeAdNode(node);
                 } else {
-                    try { node.querySelectorAll(ALL_AD_SEL).forEach(el => el.remove()); } catch (_) {}
+                    node.querySelectorAll(INSTALL_DIALOG_ROOTS).forEach(el=>{if(isInstallDialog(el))removeAdNode(el);});
+                    try { node.querySelectorAll(ALL_AD_SEL).forEach(removeAdNode); } catch (_) {}
                     AD_RULES.forEach(rule => {
                         if (!rule.contentCheck) return;
                         node.querySelectorAll('section').forEach(el => {
@@ -1713,6 +1767,9 @@
             }
         }
     });
+    function observeAds() {
+        if (document.body) adObserver.observe(document.body, {childList:true, subtree:true, characterData:true, attributes:true, attributeFilter:['class','id','open','href','src']});
+    }
 
     // ─── Sheet: swipe-to-dismiss ─────────────────────────────────────────────────
     function bindSwipeToDismiss(sheetNode, closeFn) {
@@ -1750,24 +1807,15 @@
     }
 
     // ─── Масштаб текста (общий модуль) ──────────────────────────────────────────
-    const ZOOM_KEY     = 'fb_text_zoom';
     const ZOOM_MIN     = 0.5;
     const ZOOM_MAX     = 2.0;
     const ZOOM_STEP    = 0.05;
-    const ZOOM_DEFAULT = 1.0;
 
-    function readZoom() {
-        try {
-            const v = parseFloat(localStorage.getItem(ZOOM_KEY));
-            if (!isNaN(v) && v >= ZOOM_MIN && v <= ZOOM_MAX) return v;
-        } catch (_) {}
-        return ZOOM_DEFAULT;
-    }
+    function readZoom() { return globalThis.FicbookCore.getUiScale(); }
     function fmtZoom(v) { return Math.round(v * 100) + '%'; }
     function applyZoom(v, valEl) {
-        try { localStorage.setItem(ZOOM_KEY, v.toFixed(2)); } catch (_) {}
-        if (valEl) valEl.textContent = fmtZoom(v);
-        document.documentElement.style.setProperty('--m3-font-scale', String(v));
+        const value = globalThis.FicbookCore.setUiScale(v);
+        if (valEl) valEl.textContent = fmtZoom(value);
     }
 
     function buildZoomStepper() {
@@ -2525,7 +2573,15 @@
     // Retain native nodes and Vue instances; unknown structures keep the original layout.
     const disclosureRecords = new Map();
     const disclosureState = new Map();
+    const wideSidebar = window.matchMedia('(min-width:768px)');
     let disclosureId = 0, disclosureOrder = 0;
+    function disclosureExpanded(record) {
+        if (record.expanded) return true;
+        if (record.kind !== 'filters' || !wideSidebar.matches) return false;
+        const sidebar = record.node.closest('.page-with-sidebar');
+        const first = sidebar && [...sidebar.children].find(node => !node.matches('[data-m3-owned="disclosure"]'));
+        return Boolean(first && (first === record.node || first.contains(record.node)));
+    }
     function disclosureSummary(node, kind) {
         if (kind === 'author') return node.querySelector('li.active .link-txt, a[aria-current="page"], li.active a')?.textContent.replace(/\s+/g,' ').trim() || 'Информация';
         const values = [];
@@ -2549,9 +2605,10 @@
         record.expanded = Boolean(expanded);
         disclosureState.set(record.kind,record.expanded);
         if (expanded) record.order = ++disclosureOrder;
-        record.node.dataset.m3Collapsed = String(!record.expanded);
-        record.button.setAttribute('aria-expanded', String(record.expanded));
-        if (!expanded && (focus || record.node.contains(document.activeElement))) record.button.focus({preventScroll:true});
+        const visible = disclosureExpanded(record);
+        record.node.dataset.m3Collapsed = String(!visible);
+        record.button.setAttribute('aria-expanded', String(visible));
+        if (!visible && (focus || record.node.contains(document.activeElement))) record.button.focus({preventScroll:true});
     }
     function syncDisclosures() {
         const candidates = new Map();
@@ -2601,12 +2658,15 @@
             record.summary.hidden = !summary;
             if (record.button.nextElementSibling !== node) node.before(record.button);
             if (node.dataset.m3Disclosure !== kind) node.dataset.m3Disclosure = kind;
-            if (node.dataset.m3Collapsed !== String(!record.expanded)) node.dataset.m3Collapsed = String(!record.expanded);
-            if (record.button.getAttribute('aria-expanded') !== String(record.expanded)) record.button.setAttribute('aria-expanded',String(record.expanded));
+            const visible = disclosureExpanded(record);
+            if (node.dataset.m3Collapsed !== String(!visible)) node.dataset.m3Collapsed = String(!visible);
+            if (record.button.getAttribute('aria-expanded') !== String(visible)) record.button.setAttribute('aria-expanded',String(visible));
+            if (!visible && node.contains(document.activeElement)) record.button.focus({preventScroll:true});
         }
         const buttons = new Set([...disclosureRecords.values()].map(record => record.button));
         document.querySelectorAll('button[data-m3-owned="disclosure"]').forEach(button => { if (!buttons.has(button)) button.remove(); });
     }
+    wideSidebar.addEventListener('change', syncDisclosures);
     function focusedDisclosure(target) {
         return [...disclosureRecords.values()].find(record => record.node.contains(target));
     }
@@ -2617,11 +2677,11 @@
     document.addEventListener('invalid', e => { const record = focusedDisclosure(e.target); if (record) setDisclosure(record,true); }, true);
     document.addEventListener('keydown', e => {
         if (e.key !== 'Escape' || e.defaultPrevented) return;
-        const record = focusedDisclosure(e.target); if (record?.expanded) { setDisclosure(record,false,true); e.preventDefault(); }
+        const record = focusedDisclosure(e.target); if (record?.expanded && record.button.getClientRects().length) { setDisclosure(record,false,true); e.preventDefault(); }
     });
     FicbookCore.registerBackHandler(() => {
         if (document.querySelector('#m3-profile-scrim.open, #m3-chips-row:not([hidden]), dialog[open], .modal.show')) return false;
-        const record = [...disclosureRecords.values()].filter(item => item.expanded && item.node.isConnected).sort((a,b) => b.order-a.order)[0];
+        const record = [...disclosureRecords.values()].filter(item => item.expanded && item.node.isConnected && item.button.getClientRects().length).sort((a,b) => b.order-a.order)[0];
         if (!record) return false;
         setDisclosure(record,false,true); return true;
     });
@@ -2825,21 +2885,29 @@
         });
     }
     const resumeLookups = new Set();
+    let resumeLookupQueue = Promise.resolve();
     let resumeLookupAbort = new AbortController();
     window.addEventListener('pagehide', () => resumeLookupAbort.abort());
     window.addEventListener('pageshow', () => { if (resumeLookupAbort.signal.aborted) resumeLookupAbort = new AbortController(); });
     function enrichResume(items) {
         for (const item of items) {
-            if ((item.title !== 'Сохранённая работа' && item.coverUrl && item.partTitle) || resumeLookups.has(item.ficId) || resumeLookups.size >= 3 || resumeLookupAbort.signal.aborted) continue;
+            const needsIndex = item.pct === 1 && (!item.indexCheckedAt || (item.state === 'waiting' && Date.now() - item.indexCheckedAt > 15 * 60 * 1000));
+            if ((!needsIndex && item.title !== 'Сохранённая работа' && item.coverUrl && item.partTitle) || resumeLookups.has(item.ficId) || resumeLookups.size >= 3 || resumeLookupAbort.signal.aborted) continue;
             resumeLookups.add(item.ficId);
             const signal = resumeLookupAbort.signal;
-            FicbookCore.fetchHtml('/readfic/' + item.ficId, { signal, timeoutMs:6000, maxBytes:2 * 1024 * 1024 }).then(({ doc, url }) => {
+            resumeLookupQueue = resumeLookupQueue.then(() => {
+                if (signal.aborted) return null;
+                return FicbookCore.fetchHtml('/readfic/' + item.ficId, { signal, timeoutMs:6000, maxBytes:2 * 1024 * 1024 });
+            }).then(result => {
+                if (!result) return;
+                const {doc,url} = result;
                 if (signal.aborted || FicbookCore.readRoute(url)?.ficId !== item.ficId) return;
                 const hat = doc.querySelector('section.fanfic-hat');
                 if (!hat && !doc.querySelector('#content')) return;
                 const title = (hat?.querySelector('h1') || doc.querySelector('h1.heading'))?.textContent;
                 if (!title?.trim()) return;
                 FicbookCore.rememberWork({ ficId:item.ficId, title:item.title === 'Сохранённая работа' ? title : item.title, coverUrl:FicbookCore.workCoverUrl(doc, url) });
+                FicbookCore.rememberReadingIndex({ficId:item.ficId,...FicbookCore.readingIndex(doc,item.ficId,url)});
                 const part = [...doc.querySelectorAll('.list-of-fanfic-parts a[href]')].find(link => {
                     const route = FicbookCore.readRoute(FicbookCore.httpUrl(link.getAttribute('href'), url));
                     return route?.ficId === item.ficId && route.partId === item.partId;
@@ -2851,14 +2919,15 @@
             }).catch(() => {}); // Offline/challenge pages retain the saved chapter and progress.
         }
     }
-    let resumeView = null;
+    let resumeView = null, resumeExpanded = false, resumeUndo = null, resumeUndoTimer = null;
+    window.addEventListener('pagehide', () => { clearTimeout(resumeUndoTimer); resumeUndo = null; });
     function resumeHealthy() {
         if (!resumeView) return !document.getElementById('m3-home-resume');
-        const { section, rail, links } = resumeView;
+        const { section, rail, links, toggle, feedback } = resumeView;
         return section.isConnected && document.getElementById(section.id) === section && section.querySelector('.m3-resume-rail') === rail &&
-            rail.children.length === links.size && [...rail.children].every(link => {
-                const item = links.get(link.dataset.resumeKey), text = link.querySelector('.m3-resume-text'), cover = link.querySelector('.m3-resume-cover');
-                return item?.node === link && link.href === item.url && text?.children.length === 3 && cover &&
+            section.contains(toggle) && section.contains(feedback) && feedback.querySelector('button') === resumeView.undo && rail.children.length === links.size && [...rail.children].every(entry => {
+                const item = links.get(entry.dataset.resumeKey), link = entry.querySelector('.m3-resume-card'), text = link?.querySelector('.m3-resume-text'), cover = link?.querySelector('.m3-resume-cover');
+                return item?.node === entry && item.link === link && link?.href === item.url && item.dismiss === entry.querySelector('.m3-resume-dismiss') && text?.children.length === 3 && cover &&
                     [...text.children].every((n, i) => n.textContent === item.text[i]) && cover.childElementCount === 1 &&
                     cover.dataset.src === item.coverUrl && (cover.firstElementChild.matches('img') ? cover.firstElementChild.getAttribute('src') === item.coverUrl :
                         cover.firstElementChild.matches('svg') && (!item.coverUrl || cover.dataset.failedSrc === item.coverUrl));
@@ -2869,72 +2938,91 @@
         if (!document.querySelector('section.home-promo, article.fanfic-inline, article[data-m3-compact], .categories-container')) {
             resumeView?.section.remove(); resumeView = null; return;
         }
-        const items = FicbookCore.readReadingHistory();
+        const all = FicbookCore.readReadingHistory({continuationsOnly:true}).filter(item => !item.hidden && item.state !== 'finished')
+            .sort((a,b) => Number(a.state === 'waiting') - Number(b.state === 'waiting') || b.updatedAt - a.updatedAt);
+        const items = resumeExpanded ? all : all.slice(0,5);
         let section = document.getElementById('m3-home-resume');
-        if (!items.length) { section?.remove(); resumeView = null; return; }
-        if (section && (section !== resumeView?.section || section.querySelector('.m3-resume-rail') !== resumeView?.rail || !section.querySelector('.m3-home-heading'))) {
+        if (!items.length && !resumeUndo) { section?.remove(); resumeView = null; return; }
+        if (section && (section !== resumeView?.section || section.querySelector('.m3-resume-rail') !== resumeView?.rail || !section.contains(resumeView?.toggle) || !section.contains(resumeView?.feedback) || resumeView.feedback.querySelector('button') !== resumeView.undo || !section.querySelector('.m3-home-heading'))) {
             section.remove(); section = null; resumeView = null;
         }
         if (!section) {
             section = document.createElement('section'); section.id = 'm3-home-resume'; section.dataset.m3Owned = 'resume';
+            const header = document.createElement('div'); header.className = 'm3-resume-header';
             const heading = document.createElement('h2'); heading.className = 'm3-home-heading'; heading.textContent = 'Продолжить чтение';
-            const rail = document.createElement('div'); rail.className = 'm3-resume-rail';
-            section.append(heading, rail);
+            const toggle = document.createElement('button'); toggle.type = 'button'; toggle.className = 'm3-resume-control'; toggle.setAttribute('aria-controls','m3-resume-rail');
+            toggle.addEventListener('click', () => { resumeExpanded = !resumeExpanded; renderHomeResume(); if (!resumeExpanded) resumeView?.rail.scrollTo({left:0}); });
+            header.append(heading,toggle);
+            const rail = document.createElement('div'); rail.className = 'm3-resume-rail'; rail.id = 'm3-resume-rail';
+            const feedback = document.createElement('div'); feedback.className = 'm3-resume-feedback'; feedback.setAttribute('role','status');
+            const message = document.createElement('span'); message.textContent = 'Убрано из продолжения';
+            const undo = document.createElement('button'); undo.type = 'button'; undo.className = 'm3-resume-control'; undo.textContent = 'Вернуть';
+            undo.addEventListener('click', () => {
+                if (!resumeUndo || !FicbookCore.restoreReading(resumeUndo)) return;
+                clearTimeout(resumeUndoTimer); resumeUndo = null; renderHomeResume();
+            });
+            feedback.append(message,undo); section.append(header,rail,feedback);
             const topBar = document.getElementById('m3-top-bar');
             if (topBar) topBar.after(section);
             else (document.querySelector('main, .book-inner') || document.body).prepend(section);
-            resumeView = { section, rail, links:new Map() };
+            resumeView = {section,rail,toggle,feedback,undo,links:new Map()};
         }
-        const rail = section.querySelector('.m3-resume-rail');
+        const {rail,toggle,feedback} = resumeView;
+        toggle.hidden = all.length <= 5; toggle.textContent = resumeExpanded ? 'Свернуть' : 'Все (' + all.length + ')'; toggle.setAttribute('aria-expanded',String(resumeExpanded));
+        feedback.hidden = !resumeUndo; rail.hidden = !items.length;
         const keys = new Set(), links = new Map();
         for (const item of items) {
             const key = item.ficId + '/' + item.partId; keys.add(key);
-            let link = [...rail.children].find(n => n.dataset.resumeKey === key);
-            if (link && (resumeView.links.get(key)?.node !== link || !link.querySelector('.m3-resume-cover') || link.querySelector('.m3-resume-text')?.children.length !== 3)) {
-                link.remove(); link = null;
+            let entry = [...rail.children].find(n => n.dataset.resumeKey === key);
+            if (entry && (resumeView.links.get(key)?.node !== entry || resumeView.links.get(key)?.link !== entry.querySelector('.m3-resume-card') || resumeView.links.get(key)?.dismiss !== entry.querySelector('.m3-resume-dismiss') || !entry.querySelector('.m3-resume-cover') || entry.querySelector('.m3-resume-text')?.children.length !== 3 || !entry.querySelector('.m3-resume-dismiss'))) {
+                entry.remove(); entry = null;
             }
-            if (!link) {
-                link = document.createElement('a'); link.dataset.resumeKey = key; link.className = 'm3-resume-card';
+            if (!entry) {
+                entry = document.createElement('div'); entry.dataset.resumeKey = key; entry.className = 'm3-resume-entry';
+                const link = document.createElement('a'); link.className = 'm3-resume-card';
                 const cover = document.createElement('span'); cover.className = 'm3-resume-cover';
                 const text = document.createElement('span'); text.className = 'm3-resume-text';
-                text.append(document.createElement('strong'), document.createElement('span'), document.createElement('small'));
-                link.append(cover, text); rail.appendChild(link);
+                text.append(document.createElement('strong'),document.createElement('span'),document.createElement('small')); link.append(cover,text);
+                const dismiss = document.createElement('button'); dismiss.type = 'button'; dismiss.className = 'm3-resume-dismiss'; dismiss.title = 'Убрать из продолжения';
+                dismiss.setAttribute('aria-label','Убрать из продолжения: ' + item.title);
+                dismiss.innerHTML = '<svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>';
+                dismiss.addEventListener('click', () => {
+                    if (!FicbookCore.hideReading(item.ficId)) return;
+                    resumeUndo = item.ficId; clearTimeout(resumeUndoTimer);
+                    resumeUndoTimer = setTimeout(() => { resumeUndo = null; renderHomeResume(); },8000);
+                    renderHomeResume(); resumeView?.feedback.querySelector('button')?.focus({preventScroll:true});
+                });
+                entry.append(link,dismiss); rail.appendChild(entry);
                 link.addEventListener('click', event => {
                     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-                    const current = FicbookCore.readReadingHistory().find(x => x.ficId + '/' + x.partId === key);
-                    if (current) FicbookCore.setNavigationIntent(current.url, { pct:current.pct });
+                    const current = FicbookCore.readReadingHistory({continuationsOnly:true}).find(x => x.ficId + '/' + x.partId === key);
+                    if (current?.state === 'waiting') FicbookCore.consumeNavigationIntent();
+                    else if (current) FicbookCore.setNavigationIntent(current.resumeUrl,{pct:current.resumePct});
                 });
             }
-            link.href = item.url;
-            // A legacy root bookmark does not prove that the work has one part.
-            const values = [item.title, item.partTitle || (item.partId === 'root' ? 'Сохранённое место' : 'Сохранённая глава'), Math.round(item.pct * 100) + '% прочитано'];
-            links.set(key, { node:link, url:item.url, text:values, coverUrl:item.coverUrl || '' });
-            [...link.querySelector('.m3-resume-text').children].forEach((n, i) => { if (n.textContent !== values[i]) n.textContent = values[i]; });
+            const link = entry.querySelector('.m3-resume-card'); link.href = item.resumeUrl;
+            entry.querySelector('.m3-resume-dismiss').setAttribute('aria-label','Убрать из продолжения: ' + item.title);
+            const chapter = item.state === 'next' ? (item.nextTitle ? 'Следующая глава: ' + item.nextTitle : 'Следующая глава') : item.partTitle || (item.partId === 'root' ? 'Сохранённое место' : 'Сохранённая глава');
+            const progress = item.state === 'waiting' ? (item.workStatus === 'frozen' ? 'Работа заморожена' : 'Ожидание новых глав') : item.state === 'next' ? 'Продолжить чтение' : (item.pct < 1 ? Math.min(99,Math.round(item.pct * 100)) : 100) + '% прочитано';
+            const values = [item.title,chapter,progress];
+            links.set(key,{node:entry,link,dismiss:entry.querySelector('.m3-resume-dismiss'),url:item.resumeUrl,text:values,coverUrl:item.coverUrl || ''});
+            [...link.querySelector('.m3-resume-text').children].forEach((n,i) => { if (n.textContent !== values[i]) n.textContent = values[i]; });
             const cover = link.querySelector('.m3-resume-cover');
             if (cover.dataset.src !== (item.coverUrl || '') || cover.childElementCount !== 1 ||
                 (item.coverUrl && !cover.dataset.failedSrc && (!cover.firstElementChild.matches('img') || cover.firstElementChild.getAttribute('src') !== item.coverUrl))) {
-                cover.dataset.src = item.coverUrl || ''; cover.replaceChildren();
-                delete cover.dataset.failedSrc;
+                cover.dataset.src = item.coverUrl || ''; cover.replaceChildren(); delete cover.dataset.failedSrc;
                 if (item.coverUrl) {
                     const img = document.createElement('img'); img.alt = ''; img.loading = 'lazy'; img.referrerPolicy = 'no-referrer';
-                    img.addEventListener('error', () => {
-                        if (img.parentNode === cover && cover.dataset.src === item.coverUrl) {
-                            cover.dataset.failedSrc = item.coverUrl; cover.replaceChildren(FicbookCore.createBookIcon());
-                        }
-                    }, { once:true });
+                    img.addEventListener('error', () => { if (img.parentNode === cover && cover.dataset.src === item.coverUrl) { cover.dataset.failedSrc = item.coverUrl; cover.replaceChildren(FicbookCore.createBookIcon()); } },{once:true});
                     img.src = item.coverUrl; cover.append(img);
-                }
-                else cover.appendChild(FicbookCore.createBookIcon());
+                } else cover.appendChild(FicbookCore.createBookIcon());
             }
         }
         [...rail.children].filter(n => !keys.has(n.dataset.resumeKey)).forEach(n => n.remove());
-        items.forEach((item, i) => {
-            const node = [...rail.children].find(n => n.dataset.resumeKey === item.ficId + '/' + item.partId);
-            if (rail.children[i] !== node) rail.insertBefore(node, rail.children[i] || null);
-        });
-        resumeView.links = links;
-        enrichResume(items);
+        items.forEach((item,i) => { const node = [...rail.children].find(n => n.dataset.resumeKey === item.ficId + '/' + item.partId); if (rail.children[i] !== node) rail.insertBefore(node,rail.children[i] || null); });
+        resumeView.links = links; enrichResume(items);
     }
+    let refreshPresentation = null;
     function initPresentation() {
         document.querySelectorAll(PRESENTATION_CARDS).forEach(adaptPresentationCard); homeRails(); renderHomeResume(); syncDisclosures(); updatePageLabel();
         let scheduled = false; const pending = new Set();
@@ -2979,6 +3067,7 @@
         observe(); window.addEventListener('storage', renderHomeResume);
         window.addEventListener('ficbook-offline-progress', renderHomeResume);
         const refresh = () => { document.querySelectorAll(PRESENTATION_CARDS).forEach(card => pending.add(card)); reconcile(); };
+        refreshPresentation = refresh;
         const retryCovers = () => {
             document.querySelectorAll('.m3-resume-cover[data-failed-src]').forEach(cover => { delete cover.dataset.failedSrc; });
             refresh();
@@ -2990,14 +3079,36 @@
 
     // ─── Init ────────────────────────────────────────────────────────────────────
     let navigationTop = null, navigationBottom = null, initialized = false;
+    const toolbarOrigins = new WeakMap();
+    function isNotificationsControl(node) {
+        if (node.matches('.notifications-dropdown') || node.querySelector('.notifications-dropdown')) return true;
+        // An empty wrapper may be waiting for Vue; recheck it when its content arrives.
+        if (node.matches('.d-contents') && !node.children.length && !node.textContent.trim()) return true;
+        if (node.matches('a.btn-top-bar') && node.querySelector('.ic_bell, use[href$="#ic_bell"]')) return true;
+        return [...node.querySelectorAll('button,a,[role="button"]')].some(control =>
+            (control.getAttribute('aria-label') || control.textContent).toLocaleLowerCase().includes('уведомлен'));
+    }
     function attachTopBarActions() {
         const searchSlot=document.getElementById('m3-search-slot'), notificationsSlot=document.getElementById('m3-notifications-slot');
         if (!searchSlot || !notificationsSlot) return;
         const actions=document.querySelector('.top-bar .top-bar-actions');
-        for (const [slot,selector] of [[searchSlot,'.site-search'],[notificationsSlot,'.d-contents']]) {
+        for (const [slot,selector] of [[searchSlot,'.site-search'],[notificationsSlot,'.d-contents, .notifications-dropdown, a.btn-top-bar']]) {
             const icon=navigationTop?._m3ToolbarIcons?.get(slot.id);if(icon && icon.parentElement!==slot)slot.prepend(icon);
-            const previous=slot.querySelector(':scope > '+selector), node=actions?.querySelector(selector) || previous;
-            if (node && node.parentElement!==slot) {if(previous && previous!==node)previous.remove();slot.appendChild(node);}
+            const accepted = node => slot === searchSlot || isNotificationsControl(node);
+            const previous = [...slot.children].find(node => node.matches(selector) && accepted(node));
+            const candidates = [...(actions?.querySelectorAll(selector) || [])].filter(accepted);
+            const populated = node => node.children.length || node.textContent.trim();
+            const node = candidates.find(populated) || (previous && populated(previous) ? previous : null) || candidates[0] || previous;
+            // A delayed guest login must stay in the native profile flow, never in the bell slot.
+            for (const child of [...slot.children]) if (child !== icon && child.matches(selector) && !accepted(child)) {
+                const origin = toolbarOrigins.get(child);
+                if (origin?.parent.isConnected) origin.parent.insertBefore(child, origin.next?.parentElement === origin.parent ? origin.next : null);
+                else if (actions) actions.appendChild(child);
+            }
+            if (node && node.parentElement!==slot) {
+                if(previous && previous!==node)previous.remove();
+                toolbarOrigins.set(node,{parent:node.parentElement,next:node.nextSibling});slot.appendChild(node);
+            }
             const controls=node ? [node,...node.querySelectorAll('button,a,[role="button"],svg,input,i')] : [];
             const ready=controls.some(control=>!control.closest('.site-search-panel,.search-dropdown,.dropdown-menu,.notifications-dropdown-content,[role="menu"],[role="listbox"],[role="dialog"],[hidden],.hidden') &&
                 (control.matches('svg,input,i') || (control.matches('button,a,[role="button"]') && (control.querySelector('svg,i') || control.textContent.trim()))));
@@ -3025,21 +3136,7 @@
         tagCardsWithDirection();
         applyAllSpoilerTags();
         optimizeAllImages();
-        adObserver.observe(document.body, { childList: true, subtree: true });
-
-        // Баннер "скачай приложение" — ищем по содержимому, не по Vue scoped hash
-        // (hash вида data-v-* меняется при любом обновлении компонента ficbook)
-        const appBannerEl = (() => {
-            const a = document.querySelector('a[href*="play.google.com"], a[href*="apps.apple.com"]');
-            return a ? a.closest('section, div[class], div[id]') : null;
-        })();
-        if (appBannerEl) {
-            const w = new MutationObserver(() => {
-                if (appBannerEl.children.length > 0) { appBannerEl.remove(); w.disconnect(); }
-            });
-            w.observe(appBannerEl, { childList: true });
-            setTimeout(() => w.disconnect(), 15000);
-        }
+        observeAds();
 
         attachTopBarActions();
         initPresentation();
@@ -3064,7 +3161,19 @@
     });
     navigationObserver.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['alt','href','class']});
     mountNavigation();
-    window.addEventListener('pageshow',mountNavigation);
+    function preparePresentation() {
+        if (document.readyState==='loading' || !document.body || FicbookCore.readRoute()) return false;
+        try {
+            init(); if (!refreshPresentation) return false; adObserver.disconnect();
+            ensureHomeStyle(); mountNavigation(); removeAds(); applyAllBlocks();
+            refreshPresentation(); syncProfileLabel(); finishReveal();
+            return Boolean(initialized && style.sheet && !style.sheet.disabled && !antiFoucStyle.isConnected &&
+                navigationTop?.parentElement===document.body && navigationBottom?.parentElement===document.body);
+        } catch (_) { return false; }
+        finally { observeAds(); }
+    }
+    globalThis.FicbookHome = Object.freeze({prepare:preparePresentation});
+    window.addEventListener('pageshow',preparePresentation);
 
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', init);

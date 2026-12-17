@@ -29,7 +29,13 @@ import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse
 import org.mozilla.geckoview.GeckoSession.PromptDelegate.TextPrompt
 
 internal class AppMessages(private val activity: ComponentActivity) {
-    private val context by lazy { ContextThemeWrapper(activity, R.style.Theme_Ficbook_Messages) }
+    private val context: ContextThemeWrapper get() {
+        val configuration = android.content.res.Configuration(activity.resources.configuration)
+        configuration.fontScale *= App.uiScale()
+        return ContextThemeWrapper(activity, R.style.Theme_Ficbook_Messages).apply {
+            applyOverrideConfiguration(configuration)
+        }
+    }
     private var snackbar: Snackbar? = null
     private var closed = false
 

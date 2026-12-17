@@ -4,6 +4,14 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class OfflinePolicyTest {
+    @Test fun librarySearchMatchesUnicodeTitlesAndAuthorsAsLiteralSubstrings() {
+        val title="Снежный лёд — 100%_"; val author="Мария Петрова"
+        for (query in listOf("  ЛЕД  ","пЕТРО","100%_")) assertTrue(query,OfflinePolicy.librarySearchMatches(title,author,OfflinePolicy.librarySearchText(query)))
+        assertEquals("мария петрова",OfflinePolicy.librarySearchText("  МАРИЯ\u00a0  ПЕТРОВА ") )
+        assertEquals("aé",OfflinePolicy.librarySearchText("Ａe\u0301"))
+        for (query in listOf("Марк","100_","%100","' OR 1=1 --")) assertFalse(query,OfflinePolicy.librarySearchMatches(title,author,OfflinePolicy.librarySearchText(query)))
+        assertTrue(OfflinePolicy.librarySearchMatches(title,author,""))
+    }
     @Test fun archivePagesStayOnTheRequestedWorkWithoutRedirectsOrExtraPaths() {
         for (url in listOf("https://ficbook.net/readfic/123","https://ficbook.net/readfic/123/456","https://ficbook.net/readfic/123/01a22cf3-3586-7089-964e-841dcf512850"))
             assertTrue(url,OfflinePolicy.archivePage(url,"123"))
@@ -14,7 +22,8 @@ class OfflinePolicyTest {
         var now=0L; var savedWait=0L
         val gate=DownloadRequestGate({now},{wait,_,_->savedWait=wait})
         val lease=gate.acquire("123")!!
-        assertNull(gate.acquire("456")); assertEquals(2000L,gate.permit("123",lease,false).waitMs)
+        assertNull(gate.acquire("456")); assertEquals(0L,gate.permit("123",lease,false).waitMs)
+        gate.finished(lease)
         now=10000; assertEquals(0L,gate.permit("123",lease,false).waitMs)
         now=16000; gate.finished(lease); assertEquals(2000L,savedWait)
         assertEquals(2000L,gate.permit("123",lease,false).waitMs)

@@ -60,7 +60,7 @@ internal class WebBackBridge(
                         val data = message as? JSONObject ?: return
                         if (localPage && !trustedLocal(port.sender.url.orEmpty())) return
                         if (data.optString("type") == "capabilities-request") {
-                            if (ports[session] === port) runCatching { port.postMessage(JSONObject().put("type","native-capabilities").put("offline",true)) }
+                            if (ports[session] === port) runCatching { port.postMessage(JSONObject().put("type","native-capabilities").put("offline",true).put("uiScale",App.uiScaleState()).put("backgroundDownloads",true).put("downloads",App.downloads.snapshot())) }
                             return
                         }
                         if (data.optString("type") == "offline-request") {
@@ -102,7 +102,7 @@ internal class WebBackBridge(
                     }
                 })
                 val sourceUrl = sender.url.orEmpty()
-                runCatching { port.postMessage(JSONObject().put("type", "native-capabilities").put("offline", true)) }
+                runCatching { port.postMessage(JSONObject().put("type", "native-capabilities").put("offline", true).put("uiScale",App.uiScaleState()).put("backgroundDownloads",true).put("downloads",App.downloads.snapshot())) }
                 if (wantsReader(session, sourceUrl)) {
                     sequence = if (sequence == Int.MAX_VALUE) 1 else sequence + 1
                     runCatching { port.postMessage(JSONObject().put("type", "restore-reader").put("id", sequence).put("url", sourceUrl)) }
@@ -111,6 +111,16 @@ internal class WebBackBridge(
         }
         session.webExtensionController.setMessageDelegate(extension, delegate, "ficbook")
         if (localPage) { localReceiver = extension to session; extension.setMessageDelegate(delegate, "ficbook") }
+    }
+
+    fun publishDownloadState(state: JSONObject) {
+        for (port in ports.values.toList()) runCatching { port.postMessage(JSONObject().put("type","background-download-state").put("state",state)) }
+    }
+
+    fun publishUiScale(source: GeckoSession, state: JSONObject) {
+        for ((session,port) in ports) if (session !== source) runCatching {
+            port.postMessage(JSONObject().put("type","ui-scale").put("state",state))
+        }
     }
 
     fun probe(session: GeckoSession, restoreReader: Boolean = false, result: (Boolean) -> Unit) {

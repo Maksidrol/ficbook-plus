@@ -29,6 +29,66 @@ class OfflineStoreTest {
     private fun begin(update: Boolean = false, title: String = "Работа"): String = store.request("begin", data("title" to title, "card" to JSONObject().put("title",title).put("summaryHtml","<b>Описание</b>"), "update" to update, "chapters" to JSONArray().put(JSONObject().put("id", "1").put("title", "Глава 1")).put(JSONObject().put("id", "2").put("title", "Глава 2")))).getString("token")
     private fun put(token: String, part: String, html: String = "<div id=content class=js-part-text><p>Текст</p></div>") = store.request("put", data("token" to token, "part" to part, "html" to html))
     private fun fails(action: () -> Unit) { try { action(); fail("Operation unexpectedly succeeded") } catch (_: IllegalStateException) {} catch (_: IllegalArgumentException) {} }
+    @Test fun downloadWorkerStartsAndCompletesNativeCommandsWithoutOpeningTheWebsite() {
+        val instrumentation=InstrumentationRegistry.getInstrumentation()
+        val result=java.util.concurrent.atomic.AtomicReference<org.mozilla.geckoview.GeckoResult<org.mozilla.geckoview.WebExtension>>()
+        instrumentation.runOnMainSync {
+            result.set(App.runtime.webExtensionController.ensureBuiltIn("resource://android/assets/ficbook_extension/","ficbook-reader@app"))
+        }
+        val extension=result.get().poll(20000)
+        assertNotNull(extension)
+        instrumentation.runOnMainSync { App.downloads.attach(extension!!) }
+        val deadline=SystemClock.elapsedRealtime()+60000
+        var state=JSONObject()
+        while (SystemClock.elapsedRealtime()<deadline) {
+            instrumentation.runOnMainSync { state=App.downloads.snapshot() }
+            if (state.optBoolean("workerReady")) break
+            SystemClock.sleep(100)
+        }
+        assertTrue("Native worker never became ready: $state",state.optBoolean("workerReady"))
+        assertFalse(state.optBoolean("busy"))
+        // Optional live verification is opt-in; ordinary runs use a completed local copy.
+        val liveWork=InstrumentationRegistry.getArguments().getString("downloadWork")
+        val work=liveWork ?: ("8"+SystemClock.elapsedRealtime())
+        val payload=JSONObject().put("work",work)
+        assertNull(runCatching { App.offlineStore.request("work",payload) }.getOrNull())
+        try {
+            if (liveWork==null) {
+                val token=App.offlineStore.request("begin",JSONObject(payload.toString()).put("title","Worker test")
+                    .put("chapters",JSONArray().put(JSONObject().put("id","root").put("title","Text")))).getString("token")
+                App.offlineStore.request("put",JSONObject(payload.toString()).put("token",token).put("part","root").put("html","<p>Worker test</p>"))
+                App.offlineStore.request("finish",JSONObject(payload.toString()).put("token",token))
+                instrumentation.runOnMainSync {
+                    App.downloads.command(JSONObject(payload.toString()).put("op","start"))
+                    App.downloads.command(JSONObject(payload.toString()).put("op","pause"))
+                    App.downloads.fail("Test worker failure")
+                    state=App.downloads.snapshot()
+                }
+                assertFalse(state.optBoolean("busy"))
+                assertFalse(state.optBoolean("stopping"))
+                assertFalse(state.optBoolean("workerReady"))
+                assertEquals("paused",state.optString("state"))
+            }
+            instrumentation.runOnMainSync { App.downloads.command(JSONObject(payload.toString()).put("op","start")) }
+            val finishBy=SystemClock.elapsedRealtime()+90000
+            do {
+                SystemClock.sleep(100)
+                instrumentation.runOnMainSync { state=App.downloads.snapshot() }
+            } while (state.optBoolean("busy") && SystemClock.elapsedRealtime()<finishBy)
+            assertFalse("Worker command did not finish: $state",state.optBoolean("busy"))
+            assertEquals("Worker command failed: $state","complete",state.optString("state"))
+            val saved=App.offlineStore.request("work",payload)
+            assertEquals(saved.getJSONArray("chapters").length(),saved.getInt("saved"))
+            for (index in 0 until saved.getJSONArray("chapters").length()) {
+                val part=saved.getJSONArray("chapters").getJSONObject(index).getString("id")
+                assertTrue(App.offlineStore.request("chapter",JSONObject(payload.toString()).put("part",part)).getString("html").isNotEmpty())
+            }
+        } finally {
+            instrumentation.runOnMainSync { App.downloads.command(JSONObject(payload.toString()).put("op","pause")) }
+            App.offlineStore.executor.submit { App.offlineStore.request("delete",payload) }.get()
+            instrumentation.runOnMainSync { App.downloads.forgetWork(work) }
+        }
+    }
     @Test fun partialDownloadsSurviveReopeningAndFinishOnlyWhenComplete() {
         val token = begin(); put(token,"1"); fails { store.request("finish", data("token" to token)) }
         store.executor.shutdownNow();store.imageExecutor.shutdownNow();store.close(); store = OfflineStore(context,name)
@@ -45,6 +105,42 @@ class OfflineStoreTest {
         fails { put(token,"2") }; assertEquals(1,store.request("work",data()).getInt("saved"))
         val next = begin(); store.request("delete",data()); fails { put(next,"1") }
         assertEquals(0,store.request("list",JSONObject()).getJSONArray("works").length())
+    }
+    @Test fun partialResumeRefreshesChangedChaptersAndWaitsForTheExactReadingChapter() {
+        fun manifest(revision: String) = data("title" to "Work","chapters" to JSONArray()
+            .put(JSONObject().put("id","1").put("title","One").put("revision",revision))
+            .put(JSONObject().put("id","2").put("title","Two").put("revision","v1"))
+            .put(JSONObject().put("id","3").put("title","Three").put("revision","v1")))
+        val first=store.request("begin",manifest("v1")).getString("token")
+        put(first,"1","old-one");put(first,"2","unchanged-two")
+        val values=JSONObject().put("fic_last_active_123","3").put("fic_pos_123_3","0.7")
+        store.request("progress",data("updated" to System.currentTimeMillis(),"values" to values))
+        store.request("pause",data("token" to first))
+        val resumed=store.request("begin",manifest("v2"))
+        assertEquals(1,resumed.getInt("saved"))
+        fails { store.request("chapter",data("part" to "1")) }
+        assertEquals("unchanged-two",store.request("chapter",data("part" to "2")).getString("html"))
+        val listed=store.request("list",JSONObject()).getJSONArray("works").getJSONObject(0)
+        assertEquals("3",listed.getString("resumePart"));assertFalse(listed.getBoolean("resumeAvailable"))
+        val token=resumed.getString("token");put(token,"1","new-one");put(token,"3","new-three")
+        val complete=store.request("finish",data("token" to token))
+        assertTrue(complete.getBoolean("resumeAvailable"))
+        assertEquals("0.7",complete.getJSONObject("progress").getJSONObject("values").getString("fic_pos_123_3"))
+        val initialUpdate=store.request("begin",manifest("v2").put("update",true)).getString("token")
+        put(initialUpdate,"1","staged-one");put(initialUpdate,"2","staged-two")
+        store.request("pause",data("token" to initialUpdate))
+        val next=store.request("begin",manifest("v3").put("update",true))
+        assertEquals(1,next.getInt("saved"))
+        assertEquals("new-one",store.request("chapter",data("part" to "1")).getString("html"))
+        put(next.getString("token"),"1","latest-one");put(next.getString("token"),"3","latest-three")
+        store.request("finish",data("token" to next.getString("token")))
+        assertEquals("latest-one",store.request("chapter",data("part" to "1")).getString("html"))
+        assertEquals("staged-two",store.request("chapter",data("part" to "2")).getString("html"))
+        val reset=store.request("reset-progress",data("parts" to JSONArray().put("3"),"updated" to System.currentTimeMillis()+1))
+        assertTrue(reset.getJSONObject("values").isNull("fic_last_active_123"))
+        val afterReset=store.request("work",data())
+        assertFalse(afterReset.getBoolean("hasResume"));assertFalse(afterReset.getBoolean("resumeMissing"))
+        assertEquals("1",afterReset.getString("resumePart"));assertTrue(afterReset.getBoolean("resumeAvailable"))
     }
     @Test fun largeUnicodeChapterUsesSmallRowsAndRoundTripsWithoutLoss() {
         val token = begin(); val html = "<div>" + "Текст😀".repeat(220000) + "</div>"; put(token,"1",html)

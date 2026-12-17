@@ -54,6 +54,7 @@
             html[data-ficbook-theme="dark"] :is(.dialog-frame-root, .modal-content) :where(.ds-btn, .btn, input[type="submit"], input[type="button"]) { min-height:44px; border-radius:12px !important; background:var(--md-surface-container, #1B1B1B) !important; color:var(--md-on-surface, #E6E1E5) !important; border-color:var(--md-outline-variant, #49454F) !important; }
             html[data-ficbook-theme="dark"] :is(.dialog-frame-root, .modal-content) :is(.ds-btn-primary, .btn-primary) { background:var(--md-primary-container, #4F378B) !important; color:var(--md-on-primary-container, #EADDFF) !important; }
             html[data-ficbook-theme="dark"] iframe[src*="challenges.cloudflare.com"] { color-scheme:only dark !important; }
+            html[data-ficbook-ui-zoom] body :is(input:not([type="hidden"], [type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="image"], [type="submit"], [type="reset"], [type="button"]), select) { min-height:calc(1.4em + 12px) !important; max-height:none !important; }
             html:has(#clean-reader-container, #m3-book-card-root) :is(#m3-bottom-nav, .offline-nav) { display:none !important; }
         `;
         let watchedRoot, watchedHead, watchedBody;
@@ -130,7 +131,7 @@
         '#m3-bottom-nav a','#m3-sections-toggle',
         '#m3-search-row .v-dropdown-menu-toggle','#m3-search-row .site-search-toggle','#m3-search-row .btn-top-bar',
         '.m3-fab','.m3-connected-btn','.m3-split-stepper-btn','.m3-split-btn-trailing',
-        '.m3-card-top-bar-btn','.m3-card-dock-icon-btn','.m3-resume-banner-close','.m3-zoom-btn','.offline-icon-button'
+        '.m3-card-top-bar-btn','.m3-card-dock-icon-btn','.m3-resume-banner-close','.m3-resume-dismiss','.m3-zoom-btn','.offline-icon-button'
     ].join(',');
     let pressedIcon = null, pressedPointer = null;
     const clearIconPress = () => { pressedIcon?.removeAttribute('data-m3-icon-pressed'); pressedIcon=null;pressedPointer=null; };
@@ -188,6 +189,128 @@
     const documentUrls = new WeakMap();
     const backHandlers = [];
     const modalOrigins = new WeakMap();
+    // Shared UI text size; the story keeps its own reader font preference.
+    const UI_SCALE_KEY = 'fb_text_zoom';
+    const validUiScale = value => typeof value === 'number' && Number.isFinite(value) && value >= .5 && value <= 2;
+    let cachedUiScale = null;
+    try { const value = Number(localStorage.getItem(UI_SCALE_KEY)); if (validUiScale(value)) cachedUiScale = value; } catch (_) {}
+    let uiScale = cachedUiScale ?? 1, uiScaleNative = false, uiScaleDirty = false, uiScaleRevision = -1, uiScaleSequence = 0, uiScaleFlight = false;
+    const textFonts = new Map();
+    const excludedText = 'script,style,noscript,svg,math,iframe,.js-part-text,#clean-reader-container #content,[class*="icon-"],.material-icons,.material-symbols-outlined';
+    let textFrame = 0;
+    function restoreFont(node, entry) {
+        for (const property of ['font-size','line-height']) {
+            if (entry[property].value) node.style.setProperty(property,entry[property].value,entry[property].priority);
+            else node.style.removeProperty(property);
+        }
+    }
+    function scaleInterfaceText() {
+        textFrame = 0;
+        if (!document.body || (uiScale === 1 && textFonts.size === 0)) return;
+        textObserver.disconnect();
+        // Measure the original cascade at 100%, in a single synchronous batch.
+        // Native px/rem/em fonts and existing calc(scale * size) then scale once.
+        for (const [node, entry] of textFonts) {
+            if (node.getAttribute('style') !== entry.applied) {
+                for (const property of ['font-size','line-height']) {
+                    if (node.style.getPropertyValue(property) !== entry.written[property]) entry[property] = {value:node.style.getPropertyValue(property),priority:node.style.getPropertyPriority(property)};
+                }
+            }
+            restoreFont(node,entry);
+        }
+        textFonts.clear();
+        document.documentElement.style.setProperty('--m3-font-scale','1');
+        if (uiScale !== 1) {
+            const rows = [];
+            // Reject the whole story subtree: long chapters must not be scanned on UI updates.
+            const walker = document.createTreeWalker(document.body,NodeFilter.SHOW_ELEMENT,{
+                acceptNode: node => !(node instanceof HTMLElement) || node.matches(excludedText) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+            });
+            for (let node = document.body; node; node = walker.nextNode()) {
+                if (!node.matches('input,textarea,select,option,h1,h2,h3,h4,h5,h6,button,a,label,summary') && !Array.from(node.childNodes).some(child => child.nodeType === Node.TEXT_NODE && child.textContent.trim())) continue;
+                const font = getComputedStyle(node), size = parseFloat(font.fontSize), line = parseFloat(font.lineHeight);
+                if (!Number.isFinite(size) || size <= 0) continue;
+                const entry = {written:{}};
+                for (const property of ['font-size','line-height']) entry[property] = {value:node.style.getPropertyValue(property),priority:node.style.getPropertyPriority(property)};
+                rows.push({node,entry,size,line});
+            }
+            for (const {node,entry,size,line} of rows) {
+                node.style.setProperty('font-size','calc(' + size + 'px * var(--m3-font-scale,1))','important');
+                if (Number.isFinite(line)) node.style.setProperty('line-height','calc(' + line + 'px * var(--m3-font-scale,1))','important');
+                for (const property of ['font-size','line-height']) entry.written[property] = node.style.getPropertyValue(property);
+                entry.applied = node.getAttribute('style'); textFonts.set(node,entry);
+            }
+        }
+        document.documentElement.style.setProperty('--m3-font-scale',String(uiScale));
+        textObserver.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style'],attributeOldValue:true});
+    }
+    function scheduleTextScale() {
+        if (!textFrame) textFrame = requestAnimationFrame(scaleInterfaceText);
+    }
+    const textObserver = new MutationObserver(changes => {
+        if (changes.some(change => {
+            if (change.type === 'attributes') {
+                if (change.target === document.documentElement && change.attributeName === 'style') return false;
+                if (change.attributeName === 'style') {
+                    if (textFonts.get(change.target)?.applied === change.target.getAttribute('style')) return false;
+                    // Transforms, progress widths and colors cannot change typography.
+                    const typography = value => (value || '').split(';').filter(rule => /^\s*(?:font(?:-[\w-]+)?|line-height|--[\w-]+)\s*:/.test(rule)).join(';');
+                    if (typography(change.oldValue) === typography(change.target.getAttribute('style'))) return false;
+                }
+            }
+            const node = change.target.nodeType === Node.ELEMENT_NODE ? change.target : change.target.parentElement;
+            if (node?.matches('style')) return true;
+            return !node?.closest(excludedText);
+        })) scheduleTextScale();
+    });
+    function applyUiScale(value) {
+        uiScale = value;
+        document.documentElement.toggleAttribute('data-ficbook-ui-zoom',value > 1);
+        document.documentElement.style.setProperty('--m3-font-scale',String(value));
+        try { localStorage.setItem(UI_SCALE_KEY,value.toFixed(2)); } catch (_) {}
+        scheduleTextScale();
+        window.dispatchEvent(new CustomEvent('ficbook-ui-scale',{detail:value}));
+    }
+    async function syncUiScale() {
+        if (!uiScaleNative || uiScaleFlight || !uiScaleDirty) return;
+        uiScaleFlight = true;
+        const sequence = uiScaleSequence;
+        try {
+            const state = await requestNative('ui-scale',{value:uiScale});
+            if (sequence === uiScaleSequence) { uiScaleDirty = false; receiveUiScale(state); }
+        } catch (_) { /* Keep the local choice; reconnect retries it. */ }
+        finally { uiScaleFlight = false; if (sequence !== uiScaleSequence) void syncUiScale(); }
+    }
+    function receiveUiScale(state) {
+        if (!state || !Number.isSafeInteger(state.revision) || state.revision < uiScaleRevision || uiScaleDirty) return;
+        uiScaleRevision = state.revision;
+        if (validUiScale(state.value)) applyUiScale(state.value);
+    }
+    function setUiScale(value) {
+        if (!validUiScale(value)) return uiScale;
+        value = Math.round(value * 100) / 100;
+        uiScaleDirty = true; uiScaleSequence++; cachedUiScale = value;
+        applyUiScale(value); void syncUiScale(); return value;
+    }
+    function receiveUiScaleCapabilities(state) {
+        uiScaleNative = !!state && Number.isSafeInteger(state.revision);
+        if (!uiScaleNative) return;
+        if (uiScaleDirty) { void syncUiScale(); return; }
+        if (state.value === null && cachedUiScale !== null) {
+            // Conditional native migration cannot overwrite an existing preference.
+            void requestNative('ui-scale',{value:cachedUiScale,migrate:true}).then(receiveUiScale).catch(() => {});
+        } else receiveUiScale(state);
+    }
+    document.documentElement.toggleAttribute('data-ficbook-ui-zoom',uiScale > 1);
+    document.documentElement.style.setProperty('--m3-font-scale',String(uiScale));
+    textObserver.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','style'],attributeOldValue:true});
+    document.addEventListener('DOMContentLoaded',scheduleTextScale);
+    document.addEventListener('load',event => { if (event.target.matches?.('link[rel="stylesheet"]')) scheduleTextScale(); },true);
+    window.addEventListener('resize',scheduleTextScale);
+    window.addEventListener('pageshow',scheduleTextScale);
+    window.addEventListener('storage',event => { if (event.key === UI_SCALE_KEY && validUiScale(Number(event.newValue))) applyUiScale(Number(event.newValue)); });
+    scheduleTextScale();
+
     let nativePort = null;
 
     function url(value, base = window.location.href) {
@@ -307,7 +430,7 @@
         let reader;
         try {
             if (nativeOffline && ficbookUrl(target) && globalThis.FicbookDownloads) await globalThis.FicbookDownloads.checkServerLimit();
-            const response = await fetch(target, { signal: controller.signal, credentials: 'same-origin', redirect:allowRedirects ? 'follow' : 'error' });
+            const response = await fetch(target, { signal: controller.signal, credentials:globalThis.FicbookDownloadWorker && ficbookUrl(target) ? 'include' : 'same-origin', cache:allowCache ? 'default' : 'no-store', redirect:allowRedirects ? 'follow' : 'error' });
             if (!response.ok) throw Object.assign(new Error('Ошибка загрузки: HTTP ' + response.status), { status:response.status,retryAfter:response.headers?.get('Retry-After') || '' });
             const finalUrl = response.url || target;
             if (new URL(finalUrl).origin !== new URL(target).origin) throw new Error('Страница перенаправила на другой сайт');
@@ -369,6 +492,7 @@
     // Separate from position/anchor storage: metadata must never reset reading progress.
     const RECENT_KEY = 'fic_recent_reading_v1';
     const WORKS_KEY = 'fic_work_metadata_v1';
+    const HIDDEN_READING_KEY = 'fic_resume_hidden_v1';
     function shortText(value) { return typeof value === 'string' ? value.trim().slice(0, 300) : ''; }
     function readingTarget(ficId, partId = 'root') {
         if (typeof ficId !== 'string' || !ficId || ficId.length > 150 || /[/?#]/.test(ficId) || typeof partId !== 'string') return null;
@@ -411,6 +535,71 @@
         }
         return null;
     }
+    function readingStatus(value) {
+        const text = shortText(value).toLowerCase();
+        if (/^(?:finished|заверш[её]н(?:а|о)?|закончен(?:а|о)?)$/.test(text)) return 'finished';
+        if (/^(?:ongoing|в процессе)$/.test(text)) return 'ongoing';
+        if (/^(?:frozen|заморожен(?:а|о)?)$/.test(text)) return 'frozen';
+        return null;
+    }
+    function workReadingStatus(doc) {
+        const badges = [...doc.querySelectorAll('section.fanfic-badges,.fanfic-hat .fanfic-badges,.chapter-info .fanfic-badges')]
+            .filter(node => !node.closest('article,.home-promo,.fanfic-promo-carousel'));
+        return badges.flatMap(node => [...node.querySelectorAll('.ds-label')]).map(node =>
+            node.classList.contains('ds-label-status-finished') ? 'finished' : node.classList.contains('ds-label-status-in-progress') ? 'ongoing' : node.classList.contains('ds-label-status-frozen') ? 'frozen' : readingStatus(node.textContent)).find(Boolean) || null;
+    }
+    // Only a complete work index may establish the final chapter. Chapter pages,
+    // recommendation cards and missing metadata never imply a one-part work.
+    function readingIndex(doc, ficId, base = documentUrl(doc)) {
+        const hat = doc.querySelector('section.fanfic-hat');
+        const list = doc.querySelector('.list-of-fanfic-parts');
+        const rows = list ? [...list.querySelectorAll('li.part')] : [];
+        const chapters = [], seen = new Set(); let invalid = false;
+        for (const row of rows) {
+            const link = row.querySelector('a.part-link[href],a[href]');
+            const route = link && readRoute(httpUrl(link.getAttribute('href'),base));
+            if (!route?.partId || route.ficId !== ficId || seen.has(route.partId)) { invalid = true; continue; }
+            seen.add(route.partId); chapters.push({partId:route.partId,title:shortText(link.querySelector('h3,.part-title')?.textContent || link.textContent)});
+        }
+        const sizes = hat ? [...hat.querySelectorAll('.size,.mb-10')].filter(node => node.matches('.size') || /^\s*Размер\s*:/i.test(node.textContent)) : [];
+        const countText = sizes.map(node => node.textContent.replace(/\u00a0/g,' ')).join(' ');
+        const match = countText.match(/(\d[\d\s]*)\s+(?:част(?:ь|и|ей)|глав(?:а|ы)?)(?=$|[\s,.])/i);
+        const declared = match ? Number(match[1].replace(/\s/g,'')) : null;
+        if (!list && hat && declared === 1 && doc.querySelector('div#content.js-part-text')) chapters.push({partId:'root',title:shortText(doc.querySelector('.title-area h2')?.textContent)});
+        const status = workReadingStatus(doc);
+        return {chapters,status,complete:!!hat && !invalid && chapters.length > 0 && declared === chapters.length,
+            canAdvance:!invalid && chapters.length > 0 && (declared === null || declared === chapters.length)};
+    }
+    // Persist only the current neighbour and verified final chapter, not another
+    // chapter cache. Reader/offline code already owns the complete chapter list.
+    function rememberReadingIndex({ficId,chapters,partId,status,complete,canAdvance = true,checkedAt}) {
+        if (!readingTarget(ficId) || !Array.isArray(chapters) || !chapters.length) return false;
+        const store = storage('localStorage'), metadata = jsonRead(store,WORKS_KEY);
+        const work = Array.isArray(metadata) ? metadata.find(item => item?.ficId === ficId) : null;
+        if (!work) return false;
+        const list = chapters.map(ch => ({partId:ch.partId || ch.id || 'root',title:shortText(ch.title)}));
+        if (list.some(ch => !readingTarget(ficId,ch.partId)) || new Set(list.map(ch => ch.partId)).size !== list.length) return false;
+        const current = partId || store?.getItem('fic_last_active_' + ficId) || list[0].partId;
+        const position = list.findIndex(ch => ch.partId === current), next = canAdvance && position >= 0 ? list[position+1] : null;
+        const previous = work.readingIndex;
+        const verified = typeof complete === 'boolean' ? complete : previous?.complete === true && previous.lastPartId === list.at(-1).partId;
+        const index = {partId:current,nextPartId:next?.partId || null,nextTitle:next?.title || '',lastPartId:verified ? list.at(-1).partId : null,
+            complete:verified,status:status === undefined ? previous?.status || null : readingStatus(status),checkedAt:checkedAt ?? Date.now()};
+        if (JSON.stringify(previous) === JSON.stringify(index)) return true;
+        work.readingIndex = index; return jsonWrite(store,WORKS_KEY,metadata);
+    }
+    function hiddenReading() {
+        const items = jsonRead(storage('localStorage'),HIDDEN_READING_KEY);
+        return Array.isArray(items) ? items.filter(item => item && readingTarget(item.ficId) && Number.isFinite(item.updatedAt)).slice(0,100) : [];
+    }
+    function hideReading(ficId) {
+        if (!readingTarget(ficId)) return false;
+        return jsonWrite(storage('localStorage'),HIDDEN_READING_KEY,[{ficId,updatedAt:Date.now()},...hiddenReading().filter(item => item.ficId !== ficId)].slice(0,100));
+    }
+    function restoreReading(ficId) {
+        const items = hiddenReading();
+        return !items.some(item => item.ficId === ficId) || jsonWrite(storage('localStorage'),HIDDEN_READING_KEY,items.filter(item => item.ficId !== ficId));
+    }
     function rememberWork({ ficId, title, coverUrl }) {
         if (!readingTarget(ficId)) return false;
         const store = storage('localStorage');
@@ -422,16 +611,23 @@
         const previous = Array.isArray(old) ? old.find(x => x?.ficId === ficId) : null;
         const workTitle = shortText(title) || shortText(previous?.title);
         if (!workTitle) return false;
-        const record = { ficId, title: workTitle, coverUrl: coverUrl ? httpUrl(coverUrl) || previous?.coverUrl || null : previous?.coverUrl || null };
+        const record = { ...(previous?.readingIndex ? {readingIndex:previous.readingIndex} : {}), ficId, title: workTitle, coverUrl: coverUrl ? httpUrl(coverUrl) || previous?.coverUrl || null : previous?.coverUrl || null };
         if (previous?.title === record.title && previous?.coverUrl === record.coverUrl) return true;
         return jsonWrite(store, WORKS_KEY, [record, ...items]);
     }
-    function recordReading({ ficId, partId = 'root', partTitle }) {
+    function recordReading({ ficId, partId = 'root', partTitle, updatedAt, restored = false, chapters }) {
         if (!readingTarget(ficId, partId)) return false;
         const store = storage('localStorage');
         const old = jsonRead(store, RECENT_KEY);
         const items = Array.isArray(old) ? old.filter(x => x && readingTarget(x.ficId, x.partId)).slice(0, 20) : [];
-        const now = Date.now();
+        let now = Number.isFinite(updatedAt) && updatedAt >= 0 ? Math.min(updatedAt,Date.now()) : Date.now();
+        if (restored) now = Math.max(now,items.find(item => item.ficId === ficId)?.updatedAt || 0);
+        if (!restored) restoreReading(ficId);
+        if (Array.isArray(chapters) && chapters.length) {
+            const storedMetadata = jsonRead(store,WORKS_KEY);
+            const metadata = Array.isArray(storedMetadata) ? storedMetadata.find(item => item?.ficId === ficId) : null;
+            if (metadata?.readingIndex?.partId !== partId) rememberReadingIndex({ficId,partId,chapters,checkedAt:metadata?.readingIndex?.checkedAt});
+        }
         const previous = items.find(x => x.ficId === ficId && x.partId === partId);
         const title = shortText(partTitle) || shortText(previous?.partTitle);
         if (items[0]?.ficId === ficId && items[0]?.partId === partId && items[0].partTitle === title && now - items[0].updatedAt < 3000) return true;
@@ -441,7 +637,7 @@
     function rememberChapterTitle({ ficId, partId, partTitle }) {
         const title = shortText(partTitle);
         if (!title || !readingTarget(ficId, partId)) return false;
-        const current = readReadingHistory().find(x => x.ficId === ficId);
+        const current = readReadingHistory({continuationsOnly:true}).find(x => x.ficId === ficId);
         if (!current || current.partId !== partId) return false;
         const store = storage('localStorage'), old = jsonRead(store, RECENT_KEY);
         const items = Array.isArray(old) ? old.filter(x => x && readingTarget(x.ficId, x.partId)) : [];
@@ -450,10 +646,11 @@
         else items.unshift({ ficId, partId, partTitle:title, updatedAt:current.updatedAt });
         return jsonWrite(store, RECENT_KEY, items.slice(0, 20));
     }
-    function readReadingHistory() {
+    function readReadingHistory({continuationsOnly = false} = {}) {
         const store = storage('localStorage');
         const recent = jsonRead(store, RECENT_KEY);
         const metadata = jsonRead(store, WORKS_KEY);
+        const hidden = hiddenReading();
         const candidates = Array.isArray(recent) ? recent.filter(x => x && readingTarget(x.ficId, x.partId) && Number.isFinite(x.updatedAt) && x.updatedAt <= Date.now()).sort((a, b) => b.updatedAt - a.updatedAt) : [];
         // Older installs have positions but no timestamps. Keep them after known recent works.
         try {
@@ -466,7 +663,7 @@
                 if (!candidates.some(x => x.ficId === ficId) && readingTarget(ficId, partId)) candidates.push({ ficId, partId, updatedAt: 0 });
             }
         } catch (_) {}
-        const seen = new Set(), result = [];
+        const seen = new Set(), result = [], waiting = [];
         for (const item of candidates) {
             if (seen.has(item.ficId)) continue;
             seen.add(item.ficId);
@@ -475,10 +672,27 @@
             const pct = Number(saved);
             if (saved === null || saved.trim() === '' || !Number.isFinite(pct) || pct < 0 || pct > 1) continue;
             const meta = Array.isArray(metadata) ? metadata.find(x => x?.ficId === item.ficId) : null;
-            result.push({ ...item, partTitle: shortText(item.partTitle), url: readingTarget(item.ficId, item.partId), pct, title: shortText(meta?.title) || 'Сохранённая работа', coverUrl: meta?.coverUrl ? httpUrl(meta.coverUrl) : null });
+            const index = meta?.readingIndex, ended = pct === 1;
+            const next = ended && index?.partId === item.partId && index.nextPartId && readingTarget(item.ficId,index.nextPartId);
+            const last = ended && index?.complete === true && index.lastPartId === item.partId;
+            const state = next ? 'next' : last && index.status === 'finished' ? 'finished' : last && ['ongoing','frozen'].includes(index.status) ? 'waiting' : 'reading';
+            let resumePct = pct;
+            if (next) {
+                const savedNext = store.getItem('fic_pos_' + item.ficId + '_' + index.nextPartId);
+                const value = savedNext === null || savedNext.trim() === '' ? 0 : Number(savedNext);
+                resumePct = Number.isFinite(value) && value >= 0 && value <= 1 ? value : 0;
+            }
+            const record = { ...item, partTitle: shortText(item.partTitle), url: readingTarget(item.ficId, item.partId), pct,
+                title: shortText(meta?.title) || 'Сохранённая работа', coverUrl: meta?.coverUrl ? httpUrl(meta.coverUrl) : null,
+                state, resumeUrl:state === 'waiting' ? readingTarget(item.ficId) : next || readingTarget(item.ficId,item.partId),resumePct,nextTitle:next ? shortText(index.nextTitle) : '',
+                workStatus:index?.status || null,indexCheckedAt:index?.checkedAt || 0,
+                hidden:hidden.some(mark => mark.ficId === item.ficId && mark.updatedAt >= item.updatedAt) };
+            if (continuationsOnly && (record.hidden || record.state === 'finished')) continue;
+            if (continuationsOnly && record.state === 'waiting') { if (waiting.length < 20) waiting.push(record); continue; }
+            result.push(record);
             if (result.length === 20) break;
         }
-        return result;
+        return continuationsOnly ? [...result,...waiting].slice(0,20) : result;
     }
     function createBookIcon() {
         const ns = 'http://www.w3.org/2000/svg';
@@ -524,10 +738,10 @@
         if (previous?.isConnected && !previous.closest('[inert]')) previous.focus({ preventScroll: true });
     }
     let nativeConnectAttempts = 0;
-    let nativeOffline = false;
+    let nativeOffline = false, nativeBackgroundDownloads = false, backgroundDownloadState = null;
     let rpcSequence = 0;
     const nativeRequests = new Map();
-    function homeState() {
+    function homeState(restore = false) {
         if (!ficbookUrl(location.href)) return 'error';
         if (document.readyState === 'loading') return 'loading';
         const heading = document.querySelector('h1')?.textContent.trim() || '';
@@ -536,9 +750,15 @@
         if (!nativeLayout && (/just a moment|attention required|checking your browser|проверка доступа|проверка безопасности|verify you are human/i.test(title + ' ' + heading) || document.querySelector('#challenge-running,#challenge-form,.cf-challenge'))) return 'challenge';
         const failure = /^(?:\s*(?:http\s*)?[45]\d\d\b|access denied|service unavailable|too many requests|internal server error|page not found|forbidden|bad gateway|gateway timeout|ошибка|сайт.*недоступ|доступ.*(?:ограничен|запрещ[её]н)|страница.*не найдена)/i;
         if (failure.test(heading) || failure.test(title) || (!nativeLayout && failure.test(document.body?.textContent.trim() || ''))) return 'error';
+        if (restore && readRoute()) {
+            const style=document.getElementById('ficbook-m3-reader-styles');
+            const mounted=document.getElementById('m3-book-card-root') || (document.getElementById('clean-reader-container') && document.getElementById('m3-fab'));
+            return mounted && style?.sheet && !style.sheet.disabled && !document.getElementById('m3-anti-fouc-shield') &&
+                window.dispatchEvent(new Event('ficbook-native-state',{cancelable:true})) ? 'ready' : 'loading';
+        }
         const root = new URL(location.href).pathname;
-        if (['/','/login','/register'].includes(root) && document.getElementById('m3-top-bar') && document.getElementById('m3-bottom-nav') &&
-            (nativeLayout || document.querySelector('main')?.textContent.trim())) return 'ready';
+        if ((restore || ['/','/login','/register'].includes(root)) && (nativeLayout || document.querySelector('main')?.textContent.trim()) &&
+            globalThis.FicbookHome?.prepare?.()===true) return 'ready';
         return 'loading';
     }
     function requestNative(action, data = {}) {
@@ -547,7 +767,7 @@
             rpcSequence = rpcSequence >= 2147483647 ? 1 : rpcSequence + 1;
             const id = rpcSequence;
             // Publishing a large archive is local storage work, not a network retry.
-            const timeout = ['begin','put','finish','download-state'].includes(action) ? 120000 : action === 'image' ? 60000 : action === 'check-site' ? 45000 : 15000;
+            const timeout = ['begin','put','finish','download-state'].includes(action) ? 120000 : ['image','download-page'].includes(action) ? 60000 : action === 'check-site' ? 45000 : 15000;
             const timer = setTimeout(() => { nativeRequests.delete(id); reject(new Error('Приложение не ответило')); }, timeout);
             nativeRequests.set(id, { resolve, reject, timer });
             try { nativePort.postMessage({ type:'offline-request', id, action, data }); }
@@ -570,7 +790,7 @@
         if (!globalThis.browser?.runtime?.connectNative || nativePort || nativeConnectAttempts >= 3) return;
         nativeConnectAttempts++;
         try {
-            const port = browser.runtime.connectNative('ficbook');
+            const port = browser.runtime.connectNative(globalThis.FicbookDownloadWorker ? 'ficbook_downloads' : 'ficbook');
             nativePort = port;
             port.onMessage.addListener(message => {
                 if (nativePort !== port) return;
@@ -581,9 +801,15 @@
                 }
                 if (message?.type === 'native-capabilities') {
                     nativeOffline = message.offline === true;
+                    nativeBackgroundDownloads = message.backgroundDownloads === true;
+                    if (message.downloads) receiveBackgroundDownloadState(message.downloads);
+                    receiveUiScaleCapabilities(message.uiScale);
                     window.dispatchEvent(new Event('ficbook-native-ready'));
                     return;
                 }
+                if (message?.type === 'background-download-state') { receiveBackgroundDownloadState(message.state); return; }
+                if (globalThis.FicbookDownloadWorker && message?.type === 'download-command') { window.dispatchEvent(new CustomEvent('ficbook-worker-command',{detail:message})); return; }
+                if (message?.type === 'ui-scale') { receiveUiScale(message.state); return; }
                 if (message?.type === 'page-state-request') { publishPageState(); return; }
                 if (message?.type === 'network-state' && typeof message.online === 'boolean') {
                     window.dispatchEvent(new CustomEvent('ficbook-network-state', { detail:message.online })); return;
@@ -597,7 +823,7 @@
                 }
                 if (!Number.isSafeInteger(message?.id) || message.id < 1) return;
                 if (message.type === 'home-state-request') {
-                    try { port.postMessage({type:'home-state-result',id:message.id,url:location.href,state:homeState()}); } catch (_) {}
+                    try { port.postMessage({type:'home-state-result',id:message.id,url:location.href,state:homeState(message.restore===true)}); } catch (_) {}
                     return;
                 }
                 if (message.type === 'restore-reader' && message.url === window.location.href) { restoreNativeReader(); return; }
@@ -617,6 +843,9 @@
                 if (nativePort !== port) return;
                 nativePort = null;
                 nativeOffline = false;
+                nativeBackgroundDownloads = false;
+                window.dispatchEvent(new Event('ficbook-native-disconnected'));
+                uiScaleNative = false;
                 for (const request of nativeRequests.values()) { clearTimeout(request.timer); request.reject(new Error('Связь с приложением прервана')); }
                 nativeRequests.clear();
                 if (document.visibilityState === 'visible' && nativeConnectAttempts < 3) {
@@ -629,10 +858,22 @@
             port.postMessage({type:'capabilities-request'});
         } catch (_) { nativePort = null; }
     }
+    function receiveBackgroundDownloadState(state) {
+        if (!state || !Number.isSafeInteger(state.revision) || state.revision < 0 || state.revision < (backgroundDownloadState?.revision ?? -1)) return;
+        backgroundDownloadState = Object.freeze({...state});
+        window.dispatchEvent(new CustomEvent('ficbook-background-download-state',{detail:{...state}}));
+    }
+    function postWorkerMessage(message) {
+        if (!globalThis.FicbookDownloadWorker || !nativePort) return false;
+        try { nativePort.postMessage(message); return true; } catch (_) { return false; }
+    }
     globalThis.FicbookCore = Object.freeze({
+        getUiScale: () => uiScale, setUiScale,
+        postWorkerMessage, backgroundDownloadsAvailable: () => nativeBackgroundDownloads, backgroundDownloadState: () => backgroundDownloadState && {...backgroundDownloadState},
         requestNative, publishPageState, homeState, offlineAvailable: () => nativeOffline,
         readRoute, httpUrl, ficbookUrl, clampPct, storage, jsonRead, jsonWrite, remove,
         setNavigationIntent, peekNavigationIntent, consumeNavigationIntent,
+        workReadingStatus, readingIndex, rememberReadingIndex, hideReading, restoreReading,
         parseHtml, documentUrl, footnoteData, fetchHtml, sanitizeHtml, parseCount, imageUrl, workCoverUrl, rememberWork, recordReading, rememberChapterTitle, readReadingHistory, createBookIcon,
         registerBackHandler, handleBack, focusModal, restoreModalFocus
     });

@@ -61,7 +61,7 @@ class MainActivity : ComponentActivity() {
     private var siteLoadedAt = 0L
     private var siteLoadedNetwork: Network? = null
     private data class SiteCheck(val sequence: Int, val rpcId: Int, val source: GeckoSession, val main: GeckoSession,
-        val sourceUrl: String?, val reply: (JSONObject) -> Unit, val deadline: Long, var loaded: Boolean, var stopped: Boolean)
+        val sourceUrl: String?, val reply: (JSONObject) -> Unit, val deadline: Long, var loaded: Boolean, var stopped: Boolean, val restoring: Boolean = false)
     private data class ReadySite(val source: GeckoSession, val main: GeckoSession, val sourceUrl: String?, val url: String, val ticket: String)
     private var siteCheck: SiteCheck? = null
     private var readySite: ReadySite? = null
@@ -227,7 +227,7 @@ class MainActivity : ComponentActivity() {
         if (recoveryNotice != null || !started || !resumed) return
         fun dp(value: Int)=(value*resources.displayMetrics.density+0.5f).toInt()
         fun action(label: String, primary: Boolean, click: () -> Unit)=Button(this).apply {
-            text=label; isAllCaps=false; textSize=14f; letterSpacing=0f
+            text=label; isAllCaps=false; textSize=14f * App.uiScale(); letterSpacing=0f
             typeface=android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)
             setTextColor(Color.parseColor(if (primary) "#381E72" else "#D0BCFF"))
             backgroundTintList=null; stateListAnimator=null; elevation=0f
@@ -249,7 +249,7 @@ class MainActivity : ComponentActivity() {
             }
             addView(TextView(this@MainActivity).apply {
                 text=if (reason==SessionRecovery.Failure.PAGE_LOAD) "Не удалось загрузить страницу" else "Страница не отвечает"
-                textSize=20f; gravity=Gravity.CENTER; setTextColor(Color.parseColor("#E6E1E5"))
+                textSize=20f * App.uiScale(); gravity=Gravity.CENTER; setTextColor(Color.parseColor("#E6E1E5"))
                 setLineSpacing(dp(4).toFloat(),1f); setPadding(0,0,0,dp(8))
             })
             addView(action("Повторить",true) { recovery.retry() })
@@ -382,12 +382,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun finishSiteCheck(error: String? = null) {
+    private fun finishSiteCheck(error: String? = null, available: Boolean = true) {
         val check = siteCheck ?: return
         siteCheck = null; handler.removeCallbacks(siteCheckPoll)
         if (error!=null && error!="Переход отменён") { siteNeedsNetworkReload=true; readySite=null }
+        if (check.restoring && !available) { siteNeedsNetworkReload=true; readySite=null }
         val response = JSONObject().put("type","offline-result").put("id",check.rpcId).put("ok",error==null)
         if (error!=null) response.put("error",error)
+        else if (check.restoring && !available) response.put("result",JSONObject().put("opened",false))
         else response.put("result",JSONObject().put("ready",true).put("ticket",readySite?.ticket))
         check.reply(response)
     }
@@ -412,8 +414,10 @@ class MainActivity : ComponentActivity() {
         val check=siteCheck ?: return
         if (destroyed || check.source!==offlineSession || offlineUrl!=check.sourceUrl || !started || !resumed) { finishSiteCheck("Переход отменён"); return }
         if (!hasNetworkTransport()) { finishSiteCheck("Нет подключения к интернету. Скачанное доступно без сети"); return }
-        if (android.os.SystemClock.elapsedRealtime()>=check.deadline) { finishSiteCheck("Сайт не отвечает. Попробуйте позже"); return }
-        if (check.stopped && !backBridge.send(check.main,JSONObject().put("type","home-state-request").put("id",check.sequence)) && !check.loaded) loadCheckedHome(check)
+        if (android.os.SystemClock.elapsedRealtime()>=check.deadline) { if (check.restoring) finishSiteCheck(available=false) else finishSiteCheck("Сайт не отвечает. Попробуйте позже"); return }
+        if (check.stopped && !backBridge.send(check.main,JSONObject().put("type","home-state-request").put("id",check.sequence).put("restore",check.restoring)) && !check.loaded) {
+            if (check.restoring) finishSiteCheck(available=false) else loadCheckedHome(check)
+        }
         if (siteCheck===check) handler.postDelayed(siteCheckPoll,250)
     }
 
@@ -425,25 +429,29 @@ class MainActivity : ComponentActivity() {
         if (state=="ready" || state=="challenge") {
             readySite=ReadySite(check.source,target,check.sourceUrl,url,UUID.randomUUID().toString()); finishSiteCheck()
         } else if (state=="error") {
-            if (!check.loaded) loadCheckedHome(check) else { siteNeedsNetworkReload=true; finishSiteCheck("Сайт временно недоступен. Попробуйте позже") }
+            if (check.restoring) finishSiteCheck(available=false)
+            else if (!check.loaded) loadCheckedHome(check) else { siteNeedsNetworkReload=true; finishSiteCheck("Сайт временно недоступен. Попробуйте позже") }
         }
     }
 
-    private fun checkSite(target: GeckoSession, id: Int, reply: (JSONObject) -> Unit) {
+    private fun checkSite(target: GeckoSession, id: Int, reply: (JSONObject) -> Unit, restoring: Boolean = false) {
         fun fail(message: String) = reply(JSONObject().put("type","offline-result").put("id",id).put("ok",false).put("error",message))
         if (target!==offlineSession || Uri.parse(offlineUrl).getQueryParameter("ficId")!=null) { fail("Откройте Скачанное для перехода на сайт"); return }
         if (!started || !resumed) { fail("Переход отменён"); return }
         if (!hasNetworkTransport()) { fail("Нет подключения к интернету. Скачанное доступно без сети"); return }
         if (siteCheck!=null) { fail("Проверка сайта уже выполняется"); return }
         val main=session ?: run { fail("Сайт временно недоступен. Попробуйте позже"); return }
+        if (restoring && (initialLoadPending || siteNeedsNetworkReload || preparingSite || !main.isOpen || siteLoadedAt<=0 || !isFicbookUrl(sessionUrls[main].orEmpty()))) {
+            reply(JSONObject().put("type","offline-result").put("id",id).put("ok",true).put("result",JSONObject().put("opened",false))); return
+        }
         readySite=null; siteCheckSequence=if (siteCheckSequence==Int.MAX_VALUE) 1 else siteCheckSequence+1
         val fresh=siteLoadedAt>0 && android.os.SystemClock.elapsedRealtime()-siteLoadedAt in 0..15000 &&
             siteLoadedNetwork==getSystemService(ConnectivityManager::class.java).activeNetwork
         val cached=fresh && main.isOpen && !initialLoadPending && !siteNeedsNetworkReload && isFicbookUrl(sessionUrls[main].orEmpty()) && Uri.parse(sessionUrls[main]).path in listOf("","/")
-        val check=SiteCheck(siteCheckSequence,id,target,main,offlineUrl,reply,android.os.SystemClock.elapsedRealtime()+35000,
-            preparingSite, !preparingSite)
+        val check=SiteCheck(siteCheckSequence,id,target,main,offlineUrl,reply,android.os.SystemClock.elapsedRealtime()+if (restoring) 8000 else 35000,
+            preparingSite, !preparingSite, restoring)
         siteCheck=check
-        if ((!cached && !preparingSite) || !main.isOpen) loadCheckedHome(check)
+        if (!restoring && ((!cached && !preparingSite) || !main.isOpen)) loadCheckedHome(check)
         pollSiteCheck()
     }
 
@@ -503,6 +511,28 @@ class MainActivity : ComponentActivity() {
         val payload = data.optJSONObject("data") ?: JSONObject()
         val connection = data.optString("connection")
         fun respond(result: JSONObject) = reply(JSONObject().put("type", "offline-result").put("id", id).put("ok", true).put("result", result))
+        if (action == "background-download") {
+            try {
+                if (payload.optString("op")=="start") check(target===displayedSession() && started && resumed) { "Откройте приложение для начала загрузки" }
+                val state=App.downloads.command(payload)
+                respond(state)
+            } catch (error: Exception) { reply(JSONObject().put("type","offline-result").put("id",id).put("ok",false).put("error",error.message ?: "Не удалось запустить загрузку")) }
+            return
+        }
+        if (action in listOf("begin","put","finish","pause","cancel","delete") && App.downloads.isBusy(payload.optString("work"))) {
+            reply(JSONObject().put("type","offline-result").put("id",id).put("ok",false).put("error","Приостановите фоновую загрузку перед этим действием")); return
+        }
+        if (action == "ui-scale") {
+            try {
+                val value = payload.opt("value")
+                require(value is Number && value.toDouble().isFinite() && value.toDouble() in 0.5..2.0)
+                val state = App.saveUiScale(value.toDouble(),payload.optBoolean("migrate",false))
+                respond(state); backBridge.publishUiScale(target,state)
+            } catch (_: Exception) {
+                reply(JSONObject().put("type","offline-result").put("id",id).put("ok",false).put("error","Не удалось сохранить масштаб текста"))
+            }
+            return
+        }
         if (action == "presentation-hold") {
             if (target === offlineSession && connection == backBridge.connectionId(target) && payload.optString("url") == sessionUrls[target]) {
                 val held = holdOfflineFrame(target,false)
@@ -528,17 +558,7 @@ class MainActivity : ComponentActivity() {
         }
         if (action == "open") { if (target === displayedSession()) openOffline(payload.optString("work")); respond(JSONObject()); return }
         if (action == "back-site") {
-            if (target !== offlineSession || Uri.parse(offlineUrl).getQueryParameter("ficId") != null) {
-                reply(JSONObject().put("type","offline-result").put("id",id).put("ok",false).put("error","Откройте библиотеку для возврата на сайт")); return
-            }
-            if (!hasNetworkTransport()) {
-                reply(JSONObject().put("type","offline-result").put("id",id).put("ok",false).put("error","Нет подключения к интернету")); return
-            }
-            val main = session
-            val restore = !initialLoadPending && !siteNeedsNetworkReload && !preparingSite && started && resumed &&
-                main != null && main.isOpen && isFicbookUrl(sessionUrls[main].orEmpty())
-            respond(JSONObject().put("opened",restore))
-            if (restore) closeOffline(false)
+            checkSite(target,id,reply,true)
             return
         }
         if (action == "online") {
@@ -613,6 +633,13 @@ class MainActivity : ComponentActivity() {
             if (matches) { pendingDownload=null; val result=JSONObject(pending.toString()); result.remove("previousConnection"); respond(result) } else respond(JSONObject())
             return
         }
+        if (action=="progress") {
+            val work=payload.optString("work")
+            val url=sessionUrls[target].orEmpty()
+            val source=Uri.parse(url)
+            val sourceWork=if (isLocalPage(url)) source.getQueryParameter("ficId") else if (isFicbookUrl(url) && source.pathSegments.firstOrNull()=="readfic") source.pathSegments.getOrNull(1) else null
+            payload.put("pendingDownload",App.downloads.isBusy(work) && sourceWork==work)
+        }
         if (offlineJobs >= 16 || payload.toString().length > 12 * 1024 * 1024) {
             reply(JSONObject().put("type", "offline-result").put("id", id).put("ok", false).put("error", "Приложение занято, повторите действие")); return
         }
@@ -629,6 +656,7 @@ class MainActivity : ComponentActivity() {
             }
             handler.post {
                 offlineJobs--
+                if (action=="delete" && result.isSuccess) App.downloads.forgetWork(payload.optString("work"))
                 if (action=="download-control" && payload.optString("op")=="acquire") {
                     val lease=result.getOrNull()?.optString("lease").orEmpty()
                     if (lease.isNotEmpty() && lease!="null") {
@@ -761,6 +789,7 @@ class MainActivity : ComponentActivity() {
         val splash = installSplashScreen()
         splash.setKeepOnScreenCondition { !splashDone }
         super.onCreate(savedInstanceState)
+        App.downloads.observe(this) { state -> if (!destroyed) backBridge.publishDownloadState(state) }
         WindowCompat.setDecorFitsSystemWindows(window, false)
 
         val gv = GeckoView(this)
@@ -1043,7 +1072,7 @@ class MainActivity : ComponentActivity() {
                         extensionReady = true
                         installedExtension = extension
                         if (extension!=null && apkUpdated>0) extensionPrefs.edit().putLong("apk_updated",apkUpdated).apply()
-                        extension?.let { backBridge.attach(it, s) }
+                        extension?.let { App.downloads.attach(it); backBridge.attach(it, s) }
                         if (pendingOffline || !hasNetwork()) {
                             pendingOffline = false
                             val saved = offlineUrl?.takeIf { OfflinePolicy.local(it, extension?.metaData?.baseUrl) }?.let(Uri::parse)
@@ -1145,6 +1174,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         destroyed = true
+        App.downloads.forget(this)
         clearOfflineFrame()
         finishSiteCheck("Переход отменён"); readySite=null
         if (networkRegistered) runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(networkCallback) }

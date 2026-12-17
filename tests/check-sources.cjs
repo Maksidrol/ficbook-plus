@@ -47,4 +47,9 @@ const manifest = JSON.parse(fs.readFileSync(path.join(root, 'app/src/main/assets
 for (const entry of manifest.content_scripts) for (const file of entry.js) {
     if (!fs.existsSync(path.join(root, 'app/src/main/assets/ficbook_extension', file))) throw new Error('Missing script: ' + file);
 }
+for (const name of new Set(['download_worker.html',manifest.background?.page].filter(Boolean))) {
+    const folder=path.join(root,'app/src/main/assets/ficbook_extension'),page=path.join(folder,name);
+    if(!fs.existsSync(page))throw new Error('Missing background page');
+    for(const [,file] of fs.readFileSync(page,'utf8').matchAll(/<script[^>]*src="([^"]+)"/g))if(!fs.existsSync(path.join(folder,file)))throw new Error('Missing worker script: '+file);
+}
 console.log('Parsed ' + count + ' JS/Kotlin/JSON sources and checked extension script paths. Kotlin type checking was not performed.');

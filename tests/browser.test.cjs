@@ -4,6 +4,28 @@ const dep = require('./dependencies.cjs');
 const { firefox, chromium } = dep('playwright');
 const { environment, documentHtml, chapter, workCard, scrollToFraction, nextViaUI, homeBody, listCard, homePromo, requestCard, verifyHomeResumeRoundTrip, verifyPresentationLifecycle, verifyRequestsDisclosure, verifyScanMetadata, themeChallenge, themeWidgetResponse, verifyForcedTheme } = require('./browser-helpers.cjs');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function verifyCompactSidebar(page, content, nativeWide = false) {
+    const initial=page.viewportSize(), toggle=page.locator('button[data-m3-owned="disclosure"]');
+    for(const [width,height] of [[1200,800],[900,600],[390,844],[320,568]]) {
+        await page.setViewportSize({width,height});
+        if(nativeWide && width>=768) {
+            await page.waitForFunction(()=>document.querySelector('[data-m3-disclosure="filters"]').dataset.m3Collapsed==='false');
+            assert.equal(await toggle.isVisible(),false);
+            const bounds=await page.locator(content).evaluate(node=>{const box=node.getBoundingClientRect(),parent=node.parentElement.getBoundingClientRect();return {x:box.x,width:box.width,parentX:parent.x,parentWidth:parent.width,clientWidth:document.documentElement.clientWidth};});
+            assert(Math.abs(bounds.x-bounds.parentX-291)<2 && Math.abs(bounds.width-bounds.parentWidth+291)<2,JSON.stringify(bounds));
+            assert(bounds.x+bounds.width<=bounds.clientWidth,JSON.stringify(bounds));
+            continue;
+        }
+        for(const expanded of [false,true]) {
+            if(expanded) await toggle.click();
+            const bounds=await page.locator(content).evaluate(node=>{const box=node.getBoundingClientRect(),parent=node.parentElement.getBoundingClientRect();return {x:box.x,width:box.width,parentX:parent.x,parentWidth:parent.width,clientWidth:document.documentElement.clientWidth};});
+            assert(Math.abs(bounds.width-bounds.parentWidth)<2 && Math.abs(bounds.x-bounds.parentX)<2,JSON.stringify(bounds));
+            assert(bounds.x>=0 && bounds.x+bounds.width<=bounds.clientWidth,JSON.stringify(bounds));
+        }
+        await toggle.click();
+    }
+    await page.setViewportSize(initial);
+}
 async function attachNativeTestPort(page) {
     await page.evaluate(() => {
         window.nativeReplies = [];
@@ -37,6 +59,7 @@ async function dragCardDock(page, { distance = 0, duration = 1200, end = 'touche
     }, {distance,duration,end,multi});
 }
 const coverSvg = '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="90"><rect width="60" height="90" fill="#645080"/></svg>';
+const installMarkup = '<section class="dialog-content"><section class="dialog-body"><header class="heading-normal">Установите официальное приложение Фикбука</header><a href="https://play.google.com/store/apps/details?id=com.breakpoint.ficbook">Google Play</a><a href="https://apps.apple.com/us/app/ficbook/id6739503607">App Store</a></section><button type="button" class="dialog-close" onclick="window.installCloses=(window.installCloses||0)+1;this.closest(\'dialog\').close()">Закрыть предложение</button></section>';
 async function coverResponse(route, url) {
     if (url.hostname !== 'assets.teinon.net') return false;
     await route.fulfill({status:200,contentType:'image/svg+xml',body:coverSvg}); return true;
@@ -58,6 +81,161 @@ for (const [engine, launch] of [
                 assert.deepEqual(e.errors, [], 'Unexpected page errors');
             });
         }
+        await scenario('continuation shows five recent works with expansion dismissal undo and stable card layout',async({page})=>{
+            await page.evaluate(()=>{
+                for(let i=8;i>=1;i--){const id=String(100+i);localStorage.setItem('fic_pos_'+id+'_1','.4');localStorage.setItem('fic_last_active_'+id,'1');FicbookCore.rememberWork({ficId:id,title:'Работа '+id,coverUrl:'https://assets.teinon.net/cover.jpg'});FicbookCore.recordReading({ficId:id,partId:'1',partTitle:'Глава 1'});}
+                dispatchEvent(new Event('pageshow'));
+            });
+            await page.waitForFunction(()=>document.querySelectorAll('.m3-resume-card').length===5);
+            const first=await page.locator('.m3-resume-card').first().getAttribute('href');
+            await page.getByRole('button',{name:'Все (8)',exact:true}).click();assert.equal(await page.locator('.m3-resume-card').count(),8);
+            await page.locator('.m3-resume-dismiss').first().evaluate(n=>{window.clonedDismiss=n.cloneNode(true);n.replaceWith(window.clonedDismiss);});
+            await page.waitForFunction(()=>document.querySelector('.m3-resume-dismiss')!==window.clonedDismiss);
+            await page.locator('.m3-resume-dismiss').first().click();assert.equal(await page.locator('.m3-resume-card').count(),7);
+            await page.locator('.m3-resume-feedback button').evaluate(n=>{window.clonedUndo=n.cloneNode(true);n.replaceWith(window.clonedUndo);});
+            await page.waitForFunction(()=>document.querySelector('.m3-resume-feedback button')!==window.clonedUndo);
+            assert.equal(await page.evaluate(()=>localStorage.getItem('fic_pos_101_1')),'.4');
+            await page.getByRole('button',{name:'Вернуть',exact:true}).click();assert.equal(await page.locator('.m3-resume-card').count(),8);
+            assert.equal(await page.locator('.m3-resume-card').first().getAttribute('href'),first);
+            await page.getByRole('button',{name:'Свернуть',exact:true}).click();assert.equal(await page.locator('.m3-resume-card').count(),5);
+            assert.equal(await page.getByRole('button',{name:'Все (8)',exact:true}).count(),1);
+            for(const width of [320,390,900])for(const scale of [1,2]){
+                await page.setViewportSize({width,height:844});await page.evaluate(v=>FicbookCore.setUiScale(v),scale);
+                await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+                const geometry=await page.locator('.m3-resume-entry').first().evaluate(n=>{const button=n.querySelector('button').getBoundingClientRect(),title=n.querySelector('strong'),range=document.createRange();range.selectNodeContents(title);return {button:button.width,titleRight:Math.max(...[...range.getClientRects()].map(r=>r.right)),buttonLeft:button.left,overflow:document.documentElement.scrollWidth-innerWidth};});
+                assert.equal(geometry.button,44);assert(geometry.titleRight<=geometry.buttonLeft+2,JSON.stringify(geometry));assert(geometry.overflow<=0,JSON.stringify(geometry));
+            }
+            await page.locator('.m3-resume-dismiss').first().click();
+            await page.getByRole('button',{name:'Все (7)',exact:true}).waitFor();
+            await page.reload();await page.waitForFunction(()=>document.querySelectorAll('.m3-resume-card').length===5);
+            assert.notEqual(await page.locator('.m3-resume-card').first().getAttribute('href'),first);
+        },{initial:'/',body:homeBody().replace('<p>Home</p>',homePromo()),responseFor:coverResponse});
+        await scenario('mobile install promotion never leaves a visible modal or blocks the site after delayed insertion and return',async({page})=>{
+            await page.waitForFunction(()=>!document.getElementById('initial-smart-banner'));
+            assert.equal(await page.evaluate(()=>smartBannerInitiallyHidden),true);
+            for (const className of ['android-smart-banner','ios-smart-banner','renamed-smart-banner']) {
+                const hidden=await page.evaluate(className=>{
+                    const banner=document.createElement('div');banner.id='late-smart-banner';banner.className=className;
+                    banner.innerHTML='<div class="app-card">Книга Фанфиков</div><a class="install-link" href="https://play.google.com/store/apps/details?id=com.breakpoint.ficbook&amp;utm_source=ficbook.net">Установить</a>';
+                    document.body.prepend(banner);return getComputedStyle(banner).display==='none';
+                },className);
+                assert.equal(hidden,true);await page.waitForFunction(()=>!document.getElementById('late-smart-banner'));
+            }
+            await page.evaluate(()=>{
+                const banner=document.createElement('div');banner.id='hydrated-smart-banner';banner.className='changed-smart-banner';
+                banner.innerHTML='<a href="/faq">Сведения</a>';document.body.prepend(banner);
+            });
+            assert.equal(await page.locator('#hydrated-smart-banner').count(),1);
+            await page.evaluate(()=>document.querySelector('#hydrated-smart-banner a').href='https://play.google.com/store/apps/details?id=com.breakpoint.ficbook');
+            await page.waitForFunction(()=>!document.getElementById('hydrated-smart-banner'));
+            await page.waitForFunction(()=>!document.getElementById('initial-install'));
+            assert.equal(await page.evaluate(()=>installInitiallyHidden),true);
+            assert.equal(await page.evaluate(()=>installCloses),1);
+            await page.locator('#ordinary-action').click();assert.equal(await page.evaluate(()=>ordinaryActions),1);
+            await page.evaluate(()=>{
+                const d=document.createElement('dialog');d.id='ordinary-dialog';d.className='dialog-frame-root';
+                d.innerHTML='<section class="dialog-content"><header>Настройки уведомлений</header><label>Настройка<input id="ordinary-setting"></label><a href="https://play.google.com/store/apps/details?id=com.breakpoint.ficbook">Обычная ссылка</a><button type="button" id="ordinary-close">Закрыть настройки</button></section>';
+                d.querySelector('button').addEventListener('click',()=>d.close());document.body.appendChild(d);d.showModal();
+            });
+            await page.getByRole('textbox',{name:'Настройка',exact:true}).fill('Сохранить значение');
+            await page.getByRole('button',{name:'Закрыть настройки',exact:true}).click();
+            assert.equal(await page.locator('#ordinary-dialog a').count(),1);
+            await page.evaluate(()=>{const d=document.getElementById('ordinary-dialog');d.querySelector('a').remove();d.querySelector('header').textContent='Установите официальное приложение Фикбука';});
+            await page.waitForTimeout(16000);
+            const hidden=await page.evaluate(html=>{const d=document.createElement('dialog');d.id='late-install';d.className='dialog-frame-root';d.innerHTML=html;document.body.appendChild(d);d.showModal();return getComputedStyle(d).display==='none';},installMarkup);
+            assert.equal(hidden,true);await page.waitForFunction(()=>!document.getElementById('late-install'));
+            assert.equal(await page.locator('dialog[open]').count(),0);
+            await page.evaluate(html=>{
+                const d=document.createElement('dialog');d.id='changed-install';d.innerHTML=html;d.querySelector('header').textContent='Сведения';d.querySelectorAll('a')[1].remove();document.body.appendChild(d);d.showModal();
+                d.querySelector('header').firstChild.data='Установите официальное приложение Фикбука';
+            },installMarkup);
+            await page.waitForFunction(()=>!document.getElementById('changed-install'));
+            await page.evaluate(html=>{const d=document.createElement('dialog');d.id='returned-install';d.innerHTML=html;document.body.appendChild(d);d.showModal();dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));},installMarkup);
+            await page.waitForFunction(()=>!document.getElementById('returned-install'));
+            await page.locator('#ordinary-action').click();assert.equal(await page.evaluate(()=>ordinaryActions),2);
+            assert.equal(await page.locator('#ordinary-setting').inputValue(),'Сохранить значение');
+            assert.equal(await page.locator('#m3-top-bar').count(),1);assert.equal(await page.locator('#m3-bottom-nav').count(),1);
+            assert.equal(await page.locator('dialog[open],.page-footer-apps,app-install-ads').count(),0);
+        },{initial:'/',body:homeBody().replace('<p>Home</p>','<button id="ordinary-action" onclick="window.ordinaryActions=(window.ordinaryActions||0)+1">Действие сайта</button>')+'<div id="initial-smart-banner" class="android-smart-banner d-flex align-items-center"><div class="app-card">Книга Фанфиков</div><a class="install-link" href="https://play.google.com/store/apps/details?id=com.breakpoint.ficbook">Установить</a></div><script>window.smartBannerInitiallyHidden=getComputedStyle(document.getElementById("initial-smart-banner")).display==="none";</script><dialog id="initial-install" class="dialog-frame-root">'+installMarkup+'</dialog><script>window.installInitiallyHidden=getComputedStyle(document.getElementById("initial-install")).display==="none";document.getElementById("initial-install").showModal();</script>'});
+        await scenario('continuation advances completed chapters and hides only a verified finished work',async({page})=>{
+            await page.locator('#m3-book-card-root').waitFor();
+            await page.evaluate(()=>{localStorage.setItem('fic_pos_123_1','.996');localStorage.setItem('fic_last_active_123','1');FicbookCore.recordReading({ficId:'123',partId:'1',partTitle:'Part 1'});});
+            await page.goto('https://ficbook.net/');await page.locator('.m3-resume-card').waitFor();
+            assert((await page.locator('.m3-resume-card').getAttribute('href')).endsWith('/1'));assert.equal(await page.locator('.m3-resume-text small').textContent(),'99% прочитано');
+            await page.locator('.m3-resume-card').click();await page.locator('#m3-fab').waitFor();
+            await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));
+            await page.waitForFunction(()=>Number(localStorage.getItem('fic_pos_123_1'))===1);
+            await page.goto('https://ficbook.net/');await page.locator('.m3-resume-card').waitFor();
+            assert((await page.locator('.m3-resume-card').getAttribute('href')).endsWith('/2'));assert.equal(await page.locator('.m3-resume-text small').textContent(),'Продолжить чтение');
+            await page.locator('.m3-resume-card').click();await page.locator('#m3-fab').waitFor();
+            assert.equal(await page.locator('#content').getAttribute('data-audit-part'),'2');
+            await page.goto('https://ficbook.net/readfic/123/3');await page.locator('#m3-fab').waitFor();
+            await page.evaluate(()=>scrollTo(0,document.documentElement.scrollHeight));await page.waitForFunction(()=>Number(localStorage.getItem('fic_pos_123_3'))===1);
+            await page.goto('https://ficbook.net/');await page.locator('#m3-bottom-nav').waitFor();assert.equal(await page.locator('.m3-resume-card').count(),0);
+            assert.equal(await page.evaluate(()=>localStorage.getItem('fic_pos_123_3')),'1');
+            await page.goto('https://ficbook.net/readfic/123/3');await page.locator('#m3-fab').waitFor();await scrollToFraction(page,.3);
+            await page.goto('https://ficbook.net/');await page.locator('.m3-resume-card').waitFor();assert((await page.locator('.m3-resume-card').getAttribute('href')).endsWith('/3'));
+        },{initial:'/readfic/123',body:u=>u.pathname==='/'?homeBody().replace('<p>Home</p>',homePromo()):u.pathname==='/readfic/123'?'<section class="fanfic-badges"><span class="ds-label ds-label-status-finished">Завершён</span></section>'+workCard('<div class="size">3 части</div><fanfic-cover src-mobile="https://assets.teinon.net/cover.jpg"></fanfic-cover>'):chapter(Number(u.pathname.split('/')[3])),responseFor:coverResponse});
+        await scenario('waiting continuation discovers a new chapter with bounded enrichment and survives manual hiding',async({page,requests})=>{
+            await page.locator('#m3-book-card-root').waitFor();
+            await page.evaluate(()=>{localStorage.setItem('fic_pos_123_3','1');localStorage.setItem('fic_last_active_123','3');FicbookCore.recordReading({ficId:'123',partId:'3',partTitle:'Part 3'});});
+            await page.goto('https://ficbook.net/');await page.locator('.m3-resume-card').waitFor();assert.equal(await page.locator('.m3-resume-text small').textContent(),'Ожидание новых глав');
+            await page.locator('.m3-resume-card').click();await page.locator('#m3-book-card-root').waitFor();
+            assert.equal(new URL(page.url()).pathname,'/readfic/123');assert.equal(await page.evaluate(()=>localStorage.getItem('fic_pos_123_3')),'1');
+            await page.goto('https://ficbook.net/');await page.locator('.m3-resume-card').waitFor();
+            await page.locator('.m3-resume-dismiss').click();assert.equal(await page.locator('.m3-resume-card').count(),0);
+            await page.getByRole('button',{name:'Вернуть',exact:true}).click();await page.locator('.m3-resume-card').waitFor();
+            await page.evaluate(()=>{const works=JSON.parse(localStorage.getItem('fic_work_metadata_v1'));works[0].readingIndex.checkedAt=Date.now()-16*60*1000;localStorage.setItem('fic_work_metadata_v1',JSON.stringify(works));dispatchEvent(new Event('pageshow'));});
+            await page.waitForFunction(()=>document.querySelector('.m3-resume-card')?.href.endsWith('/4'));
+            assert.equal(await page.locator('.m3-resume-text small').textContent(),'Продолжить чтение');
+            assert.equal(requests.filter(r=>r.path==='/readfic/123'&&r.type!=='document').length,1);
+            await page.locator('.m3-resume-card').click();await page.locator('#m3-fab').waitFor();assert.equal(await page.locator('#content').getAttribute('data-audit-part'),'4');
+        },{initial:'/readfic/123',body:u=>u.pathname==='/'?homeBody().replace('<p>Home</p>',homePromo()):u.pathname==='/readfic/123'?'<section class="fanfic-badges"><span class="ds-label ds-label-status-in-progress">В процессе</span></section>'+workCard('<div class="size">'+(u.searchParams.has('four')?'4':'3')+' части</div><fanfic-cover src-mobile="https://assets.teinon.net/cover.jpg"></fanfic-cover>'):chapter(Number(u.pathname.split('/')[3])),responseFor:async(route,url)=>{
+            if(url.pathname==='/readfic/123'&&route.request().resourceType()!=='document'){await route.fulfill({contentType:'text/html',body:documentHtml('<section class="fanfic-badges"><span class="ds-label ds-label-status-in-progress">В процессе</span></section>'+workCard('<div class="size">4 части</div><fanfic-cover src-mobile="https://assets.teinon.net/cover.jpg"></fanfic-cover>').replace('</ul>','<li class="part"><a class="part-link" href="/readfic/123/4"><h3>Part 4</h3></a></li></ul>'),{bootstrap:false})});return true;}return coverResponse(route,url);
+        }});
+        await scenario('general text scale covers native and dynamic text while reader font stays independent',async({page})=>{
+            await page.locator('#m3-bottom-nav').waitFor();
+            await page.evaluate(()=>{
+                const fixture=document.createElement('section');fixture.id='ui-scale-fixture';
+                fixture.innerHTML='<h2 style="font-size:24px;line-height:30px">Заголовок</h2><div style="font-size:16px"><span>Унаследованный текст</span></div><input style="font-size:14px" value="Поиск"><p style="font-size:calc(18px * var(--m3-font-scale,1))">Наш текст</p>';
+                document.querySelector('main').append(fixture);
+            });
+            await page.locator('#m3-bottom-nav [data-tab="profile"]').click();
+            await page.locator('[aria-controls="m3-profile-view-section"]').click();
+            for(let i=0;i<10;i++)await page.locator('#m3-profile-view-section .m3-zoom-btn[aria-label="Увеличить"]').click();
+            await page.waitForFunction(()=>getComputedStyle(document.querySelector('#ui-scale-fixture h2')).fontSize==='36px');
+            assert.deepEqual(await page.locator('#ui-scale-fixture').evaluate(n=>[...n.querySelectorAll('h2,span,input,p')].map(n=>parseFloat(getComputedStyle(n).fontSize))),[36,24,21,27]);
+            await page.evaluate(()=>{
+                const n=document.createElement('p');n.id='dynamic-scale';n.style.fontSize='20px';n.textContent='Динамический текст';document.querySelector('main').append(n);
+            });
+            await page.waitForFunction(()=>getComputedStyle(document.querySelector('#dynamic-scale')).fontSize==='30px');
+            await page.evaluate(()=>document.querySelector('#dynamic-scale').style.fontSize='22px');
+            await page.waitForFunction(()=>getComputedStyle(document.querySelector('#dynamic-scale')).fontSize==='33px');
+            for(const value of [.5,2,1.5,1,1.5]) {
+                await page.evaluate(v=>FicbookCore.setUiScale(v),value);
+                await page.waitForFunction(v=>parseFloat(getComputedStyle(document.querySelector('#ui-scale-fixture h2')).fontSize)===24*v,value);
+                assert.equal(await page.locator('#dynamic-scale').evaluate(n=>parseFloat(getComputedStyle(n).fontSize)),22*value);
+            }
+            await page.goto('https://ficbook.net/readfic/123/1');await page.locator('#m3-fab').waitFor();
+            await page.waitForFunction(()=>FicbookCore.getUiScale()===1.5);
+            const story=await page.locator('#clean-reader-container #content p').first().evaluate(n=>getComputedStyle(n).fontSize);
+            await page.evaluate(()=>FicbookCore.setUiScale(2));
+            await page.waitForFunction(()=>FicbookCore.getUiScale()===2);
+            assert.equal(await page.locator('#clean-reader-container #content p').first().evaluate(n=>getComputedStyle(n).fontSize),story);
+            await page.locator('#m3-fab').click();await page.locator('.m3-bottom-sheet.open').waitFor();
+            await page.goto('https://ficbook.net/');await page.locator('#m3-bottom-nav').waitFor();
+            assert.equal(await page.evaluate(()=>FicbookCore.getUiScale()),2);
+            const nav=await page.locator('#m3-bottom-nav').boundingBox();assert(nav.height>=54);
+            await page.locator('#m3-bottom-nav [data-tab="profile"]').click();
+            const view=page.locator('[aria-controls="m3-profile-view-section"]');
+            if(await view.getAttribute('aria-expanded')!=='true')await view.click();
+            await page.locator('.m3-zoom-row').waitFor();
+            for(const width of [320,390,900]) {
+                await page.setViewportSize({width,height:844});
+                const row=await page.locator('.m3-zoom-row').evaluate(n=>({box:n.getBoundingClientRect().width,scroll:n.scrollWidth,client:n.clientWidth,buttons:[...n.querySelectorAll('button')].map(b=>({height:b.clientHeight,font:parseFloat(getComputedStyle(b).fontSize)}))}));
+                assert(row.scroll<=row.client+1,JSON.stringify(row));assert(row.buttons.every(b=>b.height>=b.font),JSON.stringify({width,...row}));
+            }
+        },{initial:'https://ficbook.net/',body:url=>url.pathname==='/'?homeBody():chapter(Number(url.pathname.split('/')[3]||1))});
         await scenario('icon buttons change only icon color and keep menu navigation',async({page})=>{
             const {verifyIconFeedback}=require('./browser-helpers.cjs');
             await page.locator('#m3-bottom-nav').waitFor();
@@ -231,7 +409,7 @@ for (const [engine, launch] of [
                 const drawing=await page.locator(selector).evaluate(svg=>{const path=svg.querySelector('path').getBBox();return {width:path.width*svg.clientWidth/svg.viewBox.baseVal.width,height:path.height*svg.clientHeight/svg.viewBox.baseVal.height};});
                 assert(drawing.width>20&&drawing.height>20,'Prepared icons must retain the full size of the site glyphs');
             }
-            for(const width of [320,390,640]) {
+            for(const width of [320,390,640,900,1200]) {
                 await page.setViewportSize({width,height:844});
                 const before=await page.locator('#m3-search-row').boundingBox(), bell=await page.locator('#m3-notifications-placeholder svg').boundingBox();
                 for(const value of ['1','12','99+']) {
@@ -305,6 +483,47 @@ for (const [engine, launch] of [
             await page.locator('#m3-bottom-nav [data-tab="collections"]').click();await page.waitForURL('**/home/collections');
             assert.deepEqual(await search.screenshot(),firstSearch);assert.deepEqual(await bell.screenshot(),firstBell);
         },{initial:'/',body:homeBody()});
+        await scenario('native header search and guest bell remain usable across mobile and tablet breakpoints',async({page})=>{
+            const search=page.locator('#m3-search-slot .site-search'), panel=search.locator('.site-search-panel'), input=search.locator('input');
+            await page.evaluate(()=>{
+                window.nativeSearch=document.querySelector('.site-search');window.nativeSearchInput=document.querySelector('.site-search-input');
+                nativeSearch.querySelector('.site-search-toggle').onclick=()=>nativeSearch.classList.add('is-open');
+                nativeSearch.querySelector('.site-search-close').onclick=()=>nativeSearch.classList.remove('is-open');
+                nativeSearchInput.addEventListener('keydown',event=>{if(event.key==='Enter')window.submittedSearch=nativeSearchInput.value;});
+            });
+            assert.equal(await page.locator('#m3-notifications-slot #guest-bell').count(),1);
+            assert.equal(await page.locator('#m3-search-row .auth-btn').count(),0);
+            assert.equal(await page.locator('.top-bar #guest-login').count(),1);
+            assert.equal(await page.locator('#m3-notifications-slot .count-badge').count(),1);
+            for(const [width,height] of [[1200,800],[900,600],[390,844],[320,568],[800,1200]]) {
+                await page.setViewportSize({width,height});
+                const toolbar=await page.locator('#m3-search-row').boundingBox();
+                await search.locator('.site-search-toggle').click();
+                const box=await panel.boundingBox(), usable=await input.boundingBox(), clientWidth=await page.evaluate(()=>document.documentElement.clientWidth);
+                assert(box.x>=7 && box.x+box.width<=clientWidth-7 && box.y===48,JSON.stringify(box));
+                assert(box.width>250 && box.width<=600 && box.y+box.height<=height-60,JSON.stringify(box));
+                assert(usable.width>100 && usable.x>=box.x && usable.x+usable.width<=box.x+box.width,JSON.stringify(usable));
+                assert.deepEqual(await page.locator('#m3-search-row').boundingBox(),toolbar);
+                await input.fill('Гарри Поттер');await input.press('Enter');assert.equal(await page.evaluate(()=>submittedSearch),'Гарри Поттер');
+                assert.equal(await page.evaluate(()=>nativeSearchInput===document.querySelector('.site-search-input')),true);
+                await search.locator('.site-search-close').click();assert.equal(await panel.isVisible(),false);
+                assert.equal(await input.inputValue(),'Гарри Поттер');
+            }
+            await page.evaluate(()=>{
+                window.savedGuestBell=document.getElementById('guest-bell');savedGuestBell.remove();
+                const wrapper=document.createElement('div');wrapper.className='d-contents';document.querySelector('.top-bar-actions').append(wrapper);window.delayedLoginWrapper=wrapper;
+            });
+            await page.waitForFunction(()=>delayedLoginWrapper.parentElement.id==='m3-notifications-slot');
+            await page.evaluate(()=>delayedLoginWrapper.innerHTML='<a href="#" class="auth-btn">Войти</a>');
+            await page.waitForFunction(()=>delayedLoginWrapper.closest('.top-bar-actions'));
+            await page.evaluate(()=>document.querySelector('.top-bar-actions').append(savedGuestBell));
+            await page.waitForFunction(()=>savedGuestBell.parentElement.id==='m3-notifications-slot');
+            assert.equal(await page.locator('#m3-notifications-slot .auth-btn').count(),0);
+            assert.equal(await page.locator('#m3-notifications-slot #guest-bell').count(),1);
+        },{initial:'/',boundedObservers:true,body:homeBody().replace('<div class="site-search"></div>',
+            '<style>.site-search{width:300px;height:40px;position:relative}.site-search-toggle{display:none}.site-search-panel{display:flex;flex-direction:column}.is-open .site-search-panel{position:absolute;top:-8px;left:-8px;width:calc(100% + 16px);padding:8px}.site-search-input-row{display:flex;align-items:center;gap:12px;height:40px;padding:0 12px}.site-search-input{flex:1;min-width:0}.site-search-content{height:1200px;flex-shrink:0}@media(max-width:767px){.is-open .site-search-panel{position:fixed;inset:0;width:auto;border-radius:0}}</style>'+
+            '<div class="site-search"><button class="site-search-toggle btn-top-bar" aria-label="Поиск по сайту"><svg viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg></button><div class="site-search-panel"><div class="site-search-input-row"><button class="site-search-close" aria-label="Закрыть поиск">×</button><input class="site-search-input" type="search" placeholder="Поиск"><svg viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg></div><div class="site-search-content">Результаты</div></div></div>').replace('<div class="d-contents"></div>',
+            '<div><a id="guest-bell" class="btn-top-bar" href="/register"><svg class="ic_bell" viewBox="0 0 16 16"><path d="M0 0h16v16H0z"/></svg><span class="top-bar-badge"><span class="count-badge">1</span></span></a><div class="d-contents"><a id="guest-login" href="#"><span class="auth-btn">Войти</span></a></div></div>')});
         await scenario('unknown reading route keeps verification dark and interactive through theme resets',async e=>{
             await verifyForcedTheme(e);
             assert.equal(await e.page.locator('#m3-book-card-root').count(),0);
@@ -409,16 +628,29 @@ for (const [engine, launch] of [
             }
             assert.equal(await page.locator('#m3-sections-title').textContent(),'Отзывы о работе');
         },{initial:'/authors/a/blog',body:homeBody().replace('<p>Home</p>','<article class="native-content"><h3><a href="/authors/a/blog/1">Запись автора</a></h3><p>Исходный текст</p><button id="native-content-action" onclick="window.nativeContentActions=(window.nativeContentActions||0)+1">Действие сайта</button></article>'+listCard())});
-        await scenario('search disclosure retains native fields, submission, validation and replacement state',async({page})=>{
+        for(const searchRoute of ['/requests','/find']) await scenario('search disclosure '+searchRoute+' retains native fields, submission, validation and replacement state',async({page})=>{
             const toggle=()=>page.locator('button[data-m3-owned="disclosure"]');
             assert.equal(await toggle().count(),1);assert.equal(await toggle().getAttribute('aria-expanded'),'false');
             assert.equal(await page.locator('#native-search').isVisible(),false);
             assert.equal(await page.locator('.request-card').isVisible(),true);
+            await verifyCompactSidebar(page,'#filter-results',true);
             await toggle().click();await page.locator('#native-query').fill('Гарри');await page.locator('#native-direction').check();
             await page.getByRole('button',{name:'Найти',exact:true}).click();
             assert.deepEqual(await page.evaluate(()=>nativeSubmission),{query:'Гарри',direction:true});
             assert.equal(await page.evaluate(()=>nativeInput===document.getElementById('native-query')),true);
+            await page.setViewportSize({width:1200,height:800});
+            await page.waitForFunction(()=>document.querySelector('[data-m3-disclosure="filters"]').dataset.m3Collapsed==='false');
+            assert.equal(await toggle().isVisible(),false);
+            assert.equal(await page.evaluate(()=>FicbookCore.handleBack()),false,'A visible tablet sidebar must not consume Back as a hidden disclosure');
+            assert.equal(await page.locator('#native-search').isVisible(),true);
+            await page.setViewportSize({width:390,height:844});
+            assert.equal(await page.locator('#native-search').isVisible(),true,'Rotation must retain the mobile expanded state');
             await page.evaluate(()=>FicbookCore.handleBack());assert.equal(await page.locator('#native-search').isVisible(),false);
+            await page.setViewportSize({width:1200,height:800});
+            await page.waitForFunction(()=>document.querySelector('[data-m3-disclosure="filters"]').dataset.m3Collapsed==='false');
+            await page.locator('#native-query').focus();assert.equal(await page.evaluate(()=>document.activeElement.id),'native-query');
+            await page.setViewportSize({width:390,height:844});
+            await page.waitForFunction(()=>document.activeElement.matches('[data-m3-owned="disclosure"]'));
             assert((await toggle().textContent()).includes('Гарри'));
             assert(!(await toggle().textContent()).includes('Сбросить'));
             assert(!(await toggle().textContent()).includes('Любой из выбранных'));
@@ -433,8 +665,15 @@ for (const [engine, launch] of [
             await toggle().evaluate(n=>n.remove());await page.waitForTimeout(150);assert.equal(await toggle().count(),1);
             await page.evaluate(()=>{dispatchEvent(new Event('pageshow'));dispatchEvent(new Event('pageshow'));});
             assert.equal(await toggle().count(),1);assert.equal(await page.evaluate(()=>window.__observerStopped),false);
-        },{initial:'/requests',boundedObservers:true,body:homeBody().replace('<p>Home</p>',
-            '<form class="search-form" id="native-search"><div class="filter-group"><label><input type="checkbox" checked>Тип заявки Сбросить</label><label><input type="radio" name="fandoms_search_options" checked>Любой из выбранных</label><label for="native-query">Ключевые слова</label><input id="native-query" name="query" required></div><div class="filter-group"><label><input id="native-direction" type="checkbox" name="direction">Джен</label></div><button type="submit">Найти</button></form>'+requestCard()+
+            if(searchRoute==='/find') {
+                await page.locator('#native-query').fill('Герой');await page.locator('#native-direction').check();
+                await page.getByRole('button',{name:'Найти',exact:true}).click();
+                await page.waitForURL(url=>url.pathname==='/find'&&url.searchParams.get('title')==='Герой');
+                assert.equal(new URL(page.url()).searchParams.get('direction'),'on');
+                assert.equal(await page.locator('button[data-m3-owned="disclosure"]').count(),1);
+            }
+        },{initial:searchRoute,boundedObservers:true,body:homeBody().replace('<p>Home</p>',
+            '<style>.page-with-sidebar{display:grid;grid-template-columns:275px minmax(0,1fr);gap:16px}</style><div class="page-with-sidebar">'+(searchRoute==='/find'?'':'<div>')+'<form class="search-form" id="native-search" action="'+searchRoute+'" method="get"><div class="filter-group"><label><input type="checkbox" checked>Тип заявки Сбросить</label><label><input type="radio" name="fandoms_search_options" checked>Любой из выбранных</label><label for="native-query">Ключевые слова</label><input id="native-query" name="'+(searchRoute==='/find'?'title':'query')+'" required></div><div class="filter-group"><label><input id="native-direction" type="checkbox" name="direction">Джен</label></div><button type="submit">Найти</button></form>'+(searchRoute==='/find'?'':'</div>')+'<div id="filter-results">'+requestCard()+'</div></div>'+
             '<script>window.nativeInput=document.getElementById("native-query");document.getElementById("native-search").addEventListener("submit",e=>{e.preventDefault();window.nativeSubmission={query:nativeInput.value,direction:document.getElementById("native-direction").checked};});</script>')});
         await scenario('unfamiliar forms remain visible and editable without injected disclosure',async({page})=>{
             assert.equal(await page.locator('button[data-m3-owned="disclosure"]').count(),0);
@@ -445,6 +684,9 @@ for (const [engine, launch] of [
             const toggle=page.locator('button[data-m3-owned="disclosure"]');
             assert.equal(await toggle.count(),1);assert.equal(await page.locator('.sidebar-nav-list').isVisible(),false);
             assert.equal(await page.locator('#m3-bottom-nav [data-tab="profile"].is-active').count(),1);
+            await verifyCompactSidebar(page,'#content');
+            assert.notEqual(await page.locator('.profile-cover').evaluate(n=>getComputedStyle(n).backgroundImage),'none');
+            assert.equal(await page.locator('#unchanged-sidebar').evaluate(n=>getComputedStyle(n).gridTemplateColumns.split(' ')[0]),'275px');
             await toggle.click();assert.equal(await page.locator('.sidebar-nav-list').isVisible(),true);
             assert.equal(await page.evaluate(()=>nativeAuthorLinks.every(n=>n.isConnected)),true);
             assert.equal(await page.locator('.sidebar-nav-list a').count(),5);
@@ -457,7 +699,7 @@ for (const [engine, launch] of [
             await page.goto('https://ficbook.net/authors/b',{waitUntil:'domcontentloaded'});await page.waitForTimeout(150);
             assert.equal(await page.locator('#m3-bottom-nav .is-active').count(),0,'Another author must not highlight the current user profile');
         },{initial:'/authors/a',boundedObservers:true,body:u=>homeBody().replace('audit-reader','a').replace('<p>Home</p>',
-            '<nav><ul class="sidebar-nav-list">'+[['','Информация'],['/blog','Блог'],['/profile/works','Работы'],['/series','Серии'],['/collections','Сборники']].map(([tail,label])=>'<li'+(u.pathname.endsWith(tail||'/a')?' class="active"':'')+'><a href="/authors/a'+tail+'#content"><div class="link-txt">'+label+'</div></a></li>').join('')+'</ul></nav><div id="content">Содержимое профиля</div><script>window.nativeAuthorLinks=[...document.querySelectorAll(".sidebar-nav-list a")];</script>')});
+            '<style>.page-with-sidebar{display:grid;grid-template-columns:275px minmax(0,1fr);gap:16px}.profile-cover{aspect-ratio:11/2;background:#ccc var(--profile-cover-image) center/cover no-repeat}</style><div class="profile-header"><div class="profile-cover" style="--profile-cover-image:url(https://assets.teinon.net/background.webp)"></div></div><div class="page-with-sidebar"><div><nav><ul class="sidebar-nav-list">'+[['','Информация'],['/blog','Блог'],['/profile/works','Работы'],['/series','Серии'],['/collections','Сборники']].map(([tail,label])=>'<li'+(u.pathname.endsWith(tail||'/a')?' class="active"':'')+'><a href="/authors/a'+tail+'#content"><div class="link-txt">'+label+'</div></a></li>').join('')+'</ul></nav></div><div id="content">Содержимое профиля</div></div><div id="unchanged-sidebar" class="page-with-sidebar"><div>Родной раздел</div><div>Родное содержимое</div></div><script>window.nativeAuthorLinks=[...document.querySelectorAll(".sidebar-nav-list a")];</script>')});
         await scenario('section names and bottom selection match auxiliary pages and FAQ anchors clear the header',async({page})=>{
             for(const [target,label,tab] of [['/requests','Заявки',null],['/questionary/gamma/search','Поиск гаммы',null],['/competitions','Конкурсы',null],['/login','Вход',null],['/collections/123','Сборники','collections']]){
                 await page.goto('https://ficbook.net'+target,{waitUntil:'domcontentloaded'});await page.waitForTimeout(100);
@@ -1080,9 +1322,11 @@ for (const [engine, launch] of [
                     }) };
             });
             for (const scale of ['1', '2']) {
-                await page.evaluate(value => document.documentElement.style.setProperty('--m3-font-scale', value), scale);
+                await page.evaluate(value => FicbookCore.setUiScale(Number(value)), scale);
+                await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
                 const sizes = await measure();
-                assert.equal(sizes.top, 48); assert.equal(sizes.bottom, 48); assert.equal(sizes.padding, 48);
+                const height=scale==='2'?54:48;
+                assert.equal(sizes.top, 48); assert.equal(sizes.bottom, height); assert.equal(sizes.padding, height);
                 assert(sizes.toggle >= 44);
                 assert(sizes.links.every(link => link.height >= 44 && link.icon === 20 && link.fits));
             }
@@ -1378,20 +1622,45 @@ for (const [engine, launch] of [
             assert.equal(await e.page.locator('.m3-ch-item').count(), 3); assert.deepEqual(e.errors, []);
         });
         await t.test('refresh TOC loads additions and missing chapter nav clears old links', async tt => {
-            let count = 3;
+            let count = 6;
+            const titles = ['Длинное название главы с несколькими строками '.repeat(8), 'Короткая глава', 'ОченьДлинноеНазваниеБезПробелов'.repeat(10)];
             const e = await environment(browser, { responseFor: async (route, url, request) => {
                 if (request.resourceType() === 'fetch' && url.pathname === '/readfic/123') {
-                    await route.fulfill({ contentType: 'text/html', body: '<ul class="list-of-fanfic-parts">' + Array.from({ length: count }, (_, i) => '<li class="part"><a class="part-link" href="/readfic/123/' + (i + 1) + '"><h3>Part</h3></a></li>').join('') + '</ul>' }); return true;
+                    await route.fulfill({ contentType: 'text/html', body: '<ul class="list-of-fanfic-parts">' + Array.from({ length: count }, (_, i) => '<li class="part"><a class="part-link" href="/readfic/123/' + (i + 1) + '"><h3>' + titles[i % titles.length] + '</h3></a><div class="part-info">31 декабря 2026, 12:16 | Отзывы: 123456789</div></li>').join('') + '</ul>' }); return true;
                 }
                 if (request.resourceType() === 'fetch' && url.pathname.endsWith('/2')) { await route.fulfill({ contentType: 'text/html', body: chapter(2, { navigation: false }) }); return true; }
                 return false;
             } });
             tt.after(() => e.context.close());
             await e.page.locator('#m3-fab').click(); await e.page.locator('.toc-btn').click(); await e.page.waitForTimeout(100);
-            assert.equal(await e.page.locator('.m3-ch-item').count(), 3); count = 4;
+            assert.equal(await e.page.locator('.m3-ch-item').count(), 6); count = 7;
             await e.page.getByRole('button', { name: 'Обновить список глав', exact: true }).click(); await e.page.waitForTimeout(150);
-            assert.equal(await e.page.locator('.m3-ch-item').count(), 4);
-            await e.page.locator('.m3-toc-sheet .m3-drag-handle-bar').click(); await nextViaUI(e.page);
+            assert.equal(await e.page.locator('.m3-ch-item').count(), 7);
+            for (const width of [320,390,900,1200]) for (const scale of [1,2]) {
+                await e.page.setViewportSize({width,height:width===900?600:844});
+                const layout = await e.page.evaluate(scale => {
+                    document.documentElement.style.setProperty('--m3-font-scale',String(scale));
+                    const list=document.querySelector('.m3-chapters-list-wrapper');
+                    const rows=[...list.querySelectorAll('.m3-ch-item')].map(row=>{
+                        const box=row.getBoundingClientRect(),title=row.querySelector('.m3-ch-item-title'),sub=row.querySelector('.m3-ch-item-sub');
+                        const t=title.getBoundingClientRect(),s=sub.getBoundingClientRect(),ring=row.querySelector('.m3-ch-progress-wrap').getBoundingClientRect();
+                        const range=document.createRange();range.selectNodeContents(title);
+                        return {top:box.top,bottom:box.bottom,titleTop:t.top,titleBottom:t.bottom,subTop:s.top,subBottom:s.bottom,ringLeft:ring.left,textRight:range.getBoundingClientRect().right};
+                    });
+                    return {rows,scrollable:list.scrollHeight>list.clientHeight};
+                },scale);
+                assert(layout.scrollable,'Long chapter rows must scroll inside the sheet');
+                layout.rows.forEach((row,i)=>{
+                    assert(row.titleTop>=row.top && row.titleBottom<=row.subTop+1,JSON.stringify(row));
+                    assert(row.subBottom<=row.bottom-7,JSON.stringify(row));
+                    assert(row.textRight<=row.ringLeft-7,JSON.stringify(row));
+                    if(i) assert(row.top>=layout.rows[i-1].bottom,JSON.stringify(row));
+                });
+            }
+            await e.page.setViewportSize({width:390,height:844});
+            await e.page.evaluate(()=>document.documentElement.style.setProperty('--m3-font-scale','1'));
+            await e.page.locator('.m3-ch-item').nth(1).click();
+            await e.page.waitForFunction(()=>document.querySelector('#content')?.getAttribute('data-audit-part')==='2');
             await e.page.locator('#m3-fab').click();
             assert.equal(await e.page.locator('.next-btn').getAttribute('href'), null);
             assert.equal(await e.page.locator('.next-btn').evaluate(node => node.classList.contains('disabled')), true);

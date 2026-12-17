@@ -1,6 +1,8 @@
 (() => {
     'use strict';
     if (globalThis.FicbookDownloads) return;
+    const workerMode = globalThis.FicbookDownloadWorker === true;
+    let remoteDownload = null;
     let parser = null, active = null, restoringProgress = false, pendingWork = null, settingsTimer = null;
     const resets = new Map();
     const downloadButtons = new WeakMap();
@@ -23,7 +25,7 @@
         error.serverLimited = true; error.message = limitError(state).message;
     }
     function assertActive(batch) {
-        if (batch.controller.signal.aborted || active !== batch || document.visibilityState !== 'visible') throw new Error('Загрузка приостановлена');
+        if (batch.controller.signal.aborted || active !== batch || (!workerMode && document.visibilityState !== 'visible')) throw new Error('Загрузка приостановлена');
     }
     async function permit(kind) {
         const batch = active; assertActive(batch);
@@ -53,7 +55,9 @@
         }
     }
     async function fetchPage(href) {
-        const local = !!globalThis.FicbookOffline;
+        // The persistent extension has host permission and uses the same abortable
+        // HTML transport as site pages. Only the legacy local-page path needs JNI.
+        const local = !workerMode && !!globalThis.FicbookOffline;
         await permit(local ? 'image' : 'page');
         try {
             // Unexpected redirects stop an archive instead of silently issuing extra HTTP requests.
@@ -145,11 +149,20 @@
         return html;
     }
     function shortDownloadError(message) {
+        if (/открыть загрузчик/i.test(message)) return 'Ошибка запуска загрузчика';
         if (/мест|storage|space|disk.*full|sqlite.*full/i.test(message)) return 'Нет места';
         if (/ограничил|too many|429|403/i.test(message)) return 'Ограничение сервера';
         if (/проверку доступа|проверка доступа/i.test(message)) return 'Проверка доступа';
         if (/network|failed to fetch|подключ|нет сети/i.test(message)) return 'Нет сети';
-        if (/связь|не ответило/i.test(message)) return 'Ошибка связи';
+        if (/связь|не ответил/i.test(message)) return 'Ошибка связи';
+        if (/фоновую загрузку|загрузку в фоне|фоновая загрузка/i.test(message)) return 'Не удалось запустить фон';
+        if (/подготовить загрузку/i.test(message)) return 'Загрузчик не готов';
+        if (/перенаправ|другую (?:работу|главу)/i.test(message)) return 'Откройте работу на сайте';
+        if (/оглавление|определить.*глав/i.test(message)) return 'Не удалось получить главы';
+        if (/слишком больш/i.test(message)) return 'Слишком большой размер';
+        if (/Загрузка остановлена|Загрузка прервана/i.test(message)) return 'Загрузка прервана';
+        const http = /HTTP\s+(\d{3})/i.exec(message || '');
+        if (http) return 'Ошибка сайта: ' + http[1];
         return 'Ошибка загрузки';
     }
     function cardSnapshot(info) {
@@ -202,7 +215,7 @@
         if (progress.nextElementSibling!==button) container.insertBefore(progress,button);
         const busy=state==='preparing'||state==='loading'||state==='waiting';
         const last=active?.work===FicbookCore.readRoute()?.ficId ? active.progress : null;
-        const count=state==='loading' ? {saved,total} : last;
+        const count=state==='loading' || total>0 ? {saved,total} : last;
         const text=progressText(count?.saved,count?.total,error);
         if (progress.textContent!==text) progress.textContent=text;
         progress.hidden=!busy && !error; progress.style.display=busy || error ? '' : 'none';
@@ -212,7 +225,7 @@
     function paintDownloadButton(button, state, saved = 0, total = 0, error = '') {
         if (/приостановлена|ручная пауза/i.test(error)) error='';
         const busy = state === 'preparing' || state === 'loading' || state === 'waiting';
-        const count = state==='loading' ? {saved,total} : active?.progress;
+        const count = state==='loading' || total>0 ? {saved,total} : active?.progress;
         const label = busy ? count?.saved > 0 ? 'Загрузка · '+count.saved+' из '+count.total : 'Скачивание' :
             ({ ready:'Скачать', paused:'Продолжить загрузку', complete:'Скачано' })[state];
         let icon = button.querySelector('svg');
@@ -237,8 +250,10 @@
     function status(state, saved = 0, total = 0, error = '') {
         if (active) { active.status = { state,saved,total }; if (state==='loading') active.progress={saved,total}; }
         document.querySelectorAll('.m3-offline-download').forEach(button => paintDownloadButton(button,state,saved,total,error));
-        const count = state==='loading' ? {saved,total} : active?.progress;
-        window.dispatchEvent(new CustomEvent('ficbook-download-status',{detail:{work:active?.work,state,saved:count?.saved || 0,total:count?.total || 0,error,text:progressText(count?.saved,count?.total,error)}}));
+        const count = state==='loading' || total>0 ? {saved,total} : active?.progress;
+        const detail = {work:active?.work,update:active?.update === true,stored:active?.stored === true,title:active?.title || '',state,saved:count?.saved || 0,total:count?.total || 0,error,text:progressText(count?.saved,count?.total,error)};
+        window.dispatchEvent(new CustomEvent('ficbook-download-status',{detail}));
+        if (workerMode) FicbookCore.postWorkerMessage({type:'download-status',runId:globalThis.FicbookDownloadRunId,detail});
     }
     function progressText(saved = 0, total = 0, error = '') {
         return error ? shortDownloadError(error) : saved > 0 ? 'Глава '+saved+'/'+(total || '…') : 'Скачивание';
@@ -284,8 +299,15 @@
         return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
     }
     async function download(work, update = false, known = null) {
-        if (active || !parser || document.visibilityState !== 'visible') return;
-        const controller = new AbortController(); const batch = active = { work, controller, token:null,lease:null,images:new Map(),imageBytes:0,failedImages:new Set(),imageBlocks:new Map() };
+        if (!workerMode && FicbookCore.backgroundDownloadsAvailable()) {
+            try {
+                const title = known?.title || document.querySelector('#m3-book-card-root .m3-card-title,h1.heading')?.textContent || '';
+                receiveRemoteDownload(await rpc('background-download',{op:'start',work,update,title}));
+            } catch (error) { remoteFailure(work,error); }
+            return;
+        }
+        if (active || !parser || (!workerMode && document.visibilityState !== 'visible')) return;
+        const controller = new AbortController(); const batch = active = { work, update, controller, token:null,lease:null,images:new Map(),imageBytes:0,failedImages:new Set(),imageBlocks:new Map() };
         if (known?.chapters?.length) batch.progress={saved:update && !known.staged ? 0 : known.saved || 0,total:known.chapters.length};
         let completed = false, failure = null;
         try {
@@ -299,6 +321,7 @@
             await checkChallenge(root.doc);
             if (FicbookCore.readRoute(root.url)?.ficId !== work) throw new Error('Сайт перенаправил на другую работу');
             const info = parser(root.doc);
+            batch.title = info.title || 'Работа ' + work;
             const chapters = archiveChapters(info,root.doc,work);
             status('loading',0,chapters.length);
             const cover = await thumbnail(await imageData(info.coverUrl, controller.signal),controller.signal);
@@ -306,25 +329,26 @@
             assertActive(batch);
             batch.token=downloadToken();
             const manifest = await rpc('begin', { work, token:batch.token, title:info.title || 'Работа ' + work, cover, chapters, update, author:info.author?.name || '',description:description.textContent,card:cardSnapshot(info) });
-            batch.token=manifest.token; assertActive(batch);
+            batch.token=manifest.token; batch.stored=true; assertActive(batch);
             importProgress(work,manifest.progress);
             let saved = manifest.chapters.filter(chapter => chapter.saved).length;
             status('loading',saved,manifest.chapters.length);
             for (const chapter of manifest.chapters) {
                 if (controller.signal.aborted) throw new Error('Загрузка приостановлена');
-                if (chapter.saved) continue;
+                if (chapter.saved && chapter.id !== 'root') continue;
                 const page = chapter.id === 'root' ? root : await fetchPage(online(work, chapter.id));
                 const route = FicbookCore.readRoute(page.url);
                 if (!route || route.ficId !== work || (route.partId || 'root') !== chapter.id) throw new Error('Сайт вернул другую главу');
                 const html = await packChapter(page.doc, controller.signal);
                 if (controller.signal.aborted) throw new Error('Загрузка приостановлена');
                 await rpc('put', { work, token:manifest.token, part:chapter.id, html });
-                status('loading',++saved,manifest.chapters.length);
+                if (!chapter.saved) saved++;
+                status('loading',saved,manifest.chapters.length);
             }
             assertActive(batch); await rpc('finish', { work, token:manifest.token });
             completed = true;
             await syncProgress(work);
-            await syncSettings();
+            if (!workerMode) await syncSettings();
             status('complete');
         } catch (error) {
             const message = controller.signal.aborted ? 'Загрузка приостановлена' : error.message;
@@ -414,8 +438,9 @@
                 const work = await rpc('work', { work:summary.id });
                 if (!importProgress(work.id,work.progress)) continue;
                 FicbookCore.rememberWork({ ficId:work.id,title:work.title });
+                FicbookCore.rememberReadingIndex({ficId:work.id,chapters:work.chapters,partId:work.progress.values['fic_last_active_' + work.id],status:work.card?.status || undefined,complete:true,checkedAt:work.modified});
                 const part = work.progress.values['fic_last_active_' + work.id];
-                if (part) FicbookCore.recordReading({ ficId:work.id,partId:part,partTitle:work.chapters.find(item => item.id === part)?.title });
+                if (part) FicbookCore.recordReading({ ficId:work.id,partId:part,partTitle:work.chapters.find(item => item.id === part)?.title,updatedAt:work.progress.updated,restored:true });
             }
             window.dispatchEvent(new Event('ficbook-offline-progress'));
         } catch (_) {}
@@ -452,21 +477,31 @@
             button.disabled = false;
             button.style.cssText = 'position:relative;width:44px;height:44px;min-width:44px;min-height:44px;padding:0;flex-shrink:0';
             const binding = downloadButtons.get(button);
+            if (FicbookCore.backgroundDownloadsAvailable() && remoteDownload) receiveRemoteDownload(remoteDownload);
             if (binding?.work === route.ficId) {
                 if (active?.work===route.ficId && active.status) paintDownloadProgress(button,active.status.state,active.status.saved,active.status.total);
                 FicbookCore.publishPageState(); return;
             }
             if (binding) button.removeEventListener('click',binding.handler);
-            const current = active?.work === route.ficId ? active.status : null;
-            paintDownloadButton(button,current?.state || 'ready',current?.saved || 0,current?.total || 0);
+            const running = currentDownload();
+            const current = running?.work === route.ficId ? running : remoteDownload?.work === route.ficId ? remoteDownload : null;
+            paintDownloadButton(button,current?.state || 'ready',current?.saved || 0,current?.total || 0,current?.error || '');
+            downloadAvailability(button);
             const handler = async () => {
-                if (active) { active.controller.abort(); return; }
+                const running = currentDownload();
+                if (FicbookCore.backgroundDownloadsAvailable() && button.dataset.downloadState==='complete') { await rpc('open',{work:route.ficId}).catch(error => remoteFailure(route.ficId,error)); return; }
+                if (running) { if (running.work === route.ficId) await pauseDownload(route.ficId).catch(error => remoteFailure(route.ficId,error)); return; }
+                if (FicbookCore.backgroundDownloadsAvailable()) {
+                    if (button.dataset.downloadState==='complete') await rpc('open',{work:route.ficId}).catch(error => remoteFailure(route.ficId,error));
+                    else await download(route.ficId,button.dataset.downloadUpdate==='true' || (remoteDownload?.work===route.ficId && remoteDownload.update===true));
+                    return;
+                }
                 let update = false, known = null;
                 try { const info = await rpc('work', { work:route.ficId }); if (info.status === 'complete') { await rpc('open', { work:route.ficId }); return; } update = info.update === true; known=update ? await rpc('download-state',{work:route.ficId,token:''}) : info; } catch (_) {}
                 void download(route.ficId,update,known);
             };
             downloadButtons.set(button,{work:route.ficId,handler}); button.addEventListener('click',handler);
-            rpc('work', { work:route.ficId }).then(work => { if (button.isConnected && downloadButtons.get(button)?.work === route.ficId && !active && button.dataset.downloadState === 'ready') paintDownloadButton(button,work.status === 'complete' ? 'complete' : 'paused',0,0,work.status === 'complete' ? '' : work.error || ''); }).catch(() => {});
+            rpc('work', { work:route.ficId }).then(work => { button.dataset.downloadUpdate=String(work.update===true); const running=currentDownload(); if (button.isConnected && downloadButtons.get(button)?.work === route.ficId && (!running || running.work!==route.ficId) && button.dataset.downloadState === 'ready') { paintDownloadButton(button,work.status === 'complete' ? 'complete' : 'paused',0,0,work.status === 'complete' ? '' : work.error || ''); downloadAvailability(button); } }).catch(() => {});
         }
         FicbookCore.publishPageState();
     }
@@ -483,8 +518,39 @@
         } catch (_) { /* A disconnected document must not consume the next document's task. */ }
         finally { pendingRequest=false; }
     }
-    globalThis.FicbookDownloads = Object.freeze({ cardSnapshot, setParser: fn => { parser = fn; attach(); runPending(); void cacheViewedCard(); }, checkServerLimit, recordServerLimit, chapterDocument, cachedChapter, syncProgress, resetProgress, syncSettings, scheduleSettings, restoreSettings, importProgress, download, currentDownload: () => active ? {work:active.work,...active.status} : null, pauseDownload: work => { if (active?.work===work) active.controller.abort(); }, restoringProgress: () => restoringProgress });
+    function currentDownload() { return active ? {work:active.work,...active.status} : remoteDownload?.busy ? {...remoteDownload} : null; }
+    function downloadAvailability(button) {
+        const running=currentDownload(), work=FicbookCore.readRoute()?.ficId;
+        button.disabled=!!running && (running.work===work ? running.stopping===true : button.dataset.downloadState!=='complete');
+        button.title=button.disabled ? (running.work===work ? 'Приостановка…' : 'Другая работа уже скачивается') : button.getAttribute('aria-label') || button.title;
+    }
+    function pauseDownload(work) {
+        if (active?.work === work) { active.controller.abort(); return Promise.resolve(); }
+        if (FicbookCore.backgroundDownloadsAvailable()) return rpc('background-download',{op:'pause',work,runId:remoteDownload?.runId}).then(receiveRemoteDownload).catch(error => remoteFailure(work,error));
+        return Promise.resolve();
+    }
+    function remoteFailure(work,error) {
+        const running = currentDownload(), own = running?.work === work ? running : null;
+        const detail = {work,state:own?.state || 'paused',saved:own?.saved || 0,total:own?.total || 0,busy:!!own,error:error.message,text:shortDownloadError(error.message)};
+        document.querySelectorAll('.m3-offline-download').forEach(button => { if (FicbookCore.readRoute()?.ficId === work) paintDownloadButton(button,detail.state,detail.saved,detail.total,detail.error); });
+        window.dispatchEvent(new CustomEvent('ficbook-download-status',{detail}));
+    }
+    function receiveRemoteDownload(state) {
+        if (!state || !Number.isSafeInteger(state.revision) || state.revision < (remoteDownload?.revision ?? -1)) return;
+        const duplicate = remoteDownload?.revision === state.revision;
+        remoteDownload = {...state};
+        document.querySelectorAll('.m3-offline-download').forEach(button => {
+            const work = FicbookCore.readRoute()?.ficId;
+            if (state.work === work) paintDownloadButton(button,state.state || 'paused',state.saved,state.total,state.error || '');
+            downloadAvailability(button);
+        });
+        if (!duplicate && state.work) window.dispatchEvent(new CustomEvent('ficbook-download-status',{detail:{...state,text:state.stopping ? 'Приостановка…' : progressText(state.saved,state.total,state.error)}}));
+    }
+    window.addEventListener('ficbook-background-download-state',event => receiveRemoteDownload(event.detail));
+    globalThis.FicbookDownloads = Object.freeze({ progressText, cardSnapshot, setParser: fn => { parser = fn; if (!workerMode) { attach(); runPending(); void cacheViewedCard(); } }, parserReady: () => !!parser, checkServerLimit, recordServerLimit, chapterDocument, cachedChapter, syncProgress, resetProgress, syncSettings, scheduleSettings, restoreSettings, importProgress, download, currentDownload, pauseDownload, restoringProgress: () => restoringProgress });
+    if (workerMode) return;
     async function nativeReady() {
+        if (FicbookCore.backgroundDownloadsAvailable()) receiveRemoteDownload(FicbookCore.backgroundDownloadState());
         if (!FicbookCore.offlineAvailable()) return;
         attach();
         await restoreSettings();
